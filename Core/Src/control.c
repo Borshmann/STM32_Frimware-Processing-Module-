@@ -686,45 +686,54 @@ void Control_Loop(Control *control)
   }
 
 
-  /* HOLD: same force->speed law as AUTO, but with a target weight.
-   * force < target -> move to base, more force = faster.
-   * force >= target -> stop and hold.
-   * force <= RELEASE -> return home. */
+  /* HOLD: target-force regulator.
+   * force < target -> move to base (increase force);
+   * force > target -> move home (decrease force);
+   * |target - force| <= DEADBAND -> stop. */
   if (control->hold_active)
   {
-    if (force >= control->target_force_g)
+    float error = control->target_force_g - force;
+    float abs_error = (error < 0.0f) ? -error : error;
+
+    if (abs_error <= (float)control->deadband_g)
     {
       target_rpm = 0;
-    }
-    else if (force >= (float)control->deadband_g)
-    {
-      if (travel < (control->max_travel - control->far_margin))
-      {
-        float speed = (force - (float)control->deadband_g) *
-                      control->gain_rpm_per_g;
-
-        if (speed < 1.0f)
-        {
-          speed = 1.0f;
-        }
-        if (speed > (float)control->max_rpm)
-        {
-          speed = (float)control->max_rpm;
-        }
-
-        target_rpm = (int16_t)(control->motor_sign * (int16_t)speed);
-      }
-    }
-    else if (force <= (float)control->release_g)
-    {
-      if (travel > control->home_margin)
-      {
-        target_rpm = (int16_t)(-control->motor_sign * control->return_rpm);
-      }
     }
     else
     {
-      target_rpm = 0;
+      float speed = abs_error * control->gain_rpm_per_g;
+      int8_t travel_dir;
+
+      if (speed < 1.0f)
+      {
+        speed = 1.0f;
+      }
+      if (speed > (float)control->max_rpm)
+      {
+        speed = (float)control->max_rpm;
+      }
+
+      if (error > 0.0f)
+      {
+        target_rpm = (int16_t)(control->motor_sign * (int16_t)speed);
+      }
+      else
+      {
+        target_rpm = (int16_t)(-control->motor_sign * (int16_t)speed);
+      }
+
+      /* Soft limits. */
+      travel_dir = (int8_t)(((target_rpm > 0) ? 1 : -1) *
+                            control->motor_sign);
+      if ((travel_dir > 0) &&
+          (travel >= (control->max_travel - control->far_margin)))
+      {
+        target_rpm = 0;
+      }
+      if ((travel_dir < 0) && (travel <= control->home_margin))
+      {
+        target_rpm = 0;
+      }
     }
   }
   else if (control->move_active)

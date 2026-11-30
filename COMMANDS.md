@@ -185,22 +185,22 @@ MOVE 100      -> travel 203623, position 55000
 | `HOLD` | Показать состояние (как `CTRL`) |
 | `TARGET <г>` | Поменять цель без перезапуска |
 
-Логика — как в `DEMO`/`AUTO`, но с целевым весом:
+Логика — регулятор по ошибке целевого веса:
 
 ```text
-force >= target      -> стоим, держим
-force >= DEADBAND    -> едем к основанию
-                        speed = (force - DEADBAND) * GAIN, 1..MAXRPM
-force <= RELEASE     -> возврат home
-между RELEASE и DEADBAND -> стоим
+error = target - force
+|error| <= DEADBAND        -> стоим
+error > 0 (force < target) -> едем к основанию (поддавливаем)
+error < 0 (force > target) -> едем home (отступаем)
+speed = |error| * GAIN, 1..MAXRPM
 ```
 
-`HOLD 200` при пустом датчике остаётся home. При нажатии каретка идёт
-к основанию, чем больше сила — тем быстрее, пока не дойдёт до 200 г;
-после этого останавливается. При отпускании возвращается home.
+`HOLD 200` при пустом датчике начинает давить к основанию, пока сила
+не дойдёт до 200 г. Если сила выше 200 г — отступает home. Около
+200 г (±`DEADBAND`) стоит.
 
-Настройки берутся из демо: `GAIN`, `MAXRPM`, `DEADBAND`, `RELEASE`,
-`RETURN`. Отдельных `HOLDKP`/`HOLDMAX`/`HOLDDB`/`HOLDDIR` больше нет.
+Настройки: `GAIN`, `MAXRPM`, `DEADBAND`. `RELEASE` в HOLD не
+используется. Отдельных `HOLDKP`/`HOLDMAX`/`HOLDDB`/`HOLDDIR` больше нет.
 
 Во время `HOLD` вес выводится **10 раз в секунду** (каждые 100 мс)
 отдельной строкой:

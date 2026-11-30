@@ -361,24 +361,23 @@ HOLD 300
 
 `HOLD 0` — стоп. `TARGET 300` — поменять цель без перезапуска.
 
-Алгоритм — тот же, что в демо, но с целевым весом:
+Алгоритм — регулятор по ошибке целевого веса:
 
 ```text
-force >= target      -> стоим, держим
-force >= DEADBAND    -> speed = (force - DEADBAND) * GAIN
-                        speed = clamp(speed, 1, MAXRPM)
-                        target = motor_sign * speed   // к основанию
-force <= RELEASE     -> target = -motor_sign * return_rpm  // home
-между RELEASE и DEADBAND -> стоим
+error = target - force
+|error| <= DEADBAND -> стоим
+error > 0           -> +motor_sign (к основанию, поддавливаем)
+error < 0           -> -motor_sign (home, отступаем)
+speed = |error| * GAIN, 1..MAXRPM
 ```
 
 - `target_force_g` задаётся `HOLD <г>` / `TARGET <г>`.
-- При пустом датчике HOLD остаётся home.
-- При нажатии едет к основанию; чем больше сила, тем быстрее.
-- При достижении цели останавливается.
+- При пустом датчике HOLD давит к основанию, пока сила не дойдёт до цели.
+- Выше цели — отступает home.
+- `DEADBAND` задаёт зону вокруг цели.
 - Отдельных `HOLDKP`/`HOLDMAX`/`HOLDDB`/`HOLDDIR` нет: используются
-  `GAIN`, `MAXRPM`, `DEADBAND`, `RELEASE`.
-- Мягкие пределы не дают выехать за far.
+  `GAIN`, `MAXRPM`, `DEADBAND`.
+- Мягкие пределы не дают выехать за far/home.
 - Защита от удара и перегрузки временно отключена.
 - LED горит, пока `HOLD` активен.
 - Пока `HOLD` активен, `app_hold_report()` каждые 100 мс печатает
