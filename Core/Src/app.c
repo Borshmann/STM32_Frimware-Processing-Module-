@@ -978,7 +978,11 @@ static void app_print_help(void)
   printf("  RELEASE <g>         return threshold\r\n");
   printf("  MAXFORCE <g>        overload limit, default 2000 g\r\n");
   printf("  DEMO 1|0            start/stop demo\r\n");
-  printf("  CTRL                demo status\r\n");
+  printf("  HOLD <g>            set target force and start hold (0=stop)\r\n");
+  printf("  TARGET <g>          change target without restart\r\n");
+  printf("  HOLDDIR 1|-1        direction that increases force\r\n");
+  printf("  HOLDKP/MAX/DB ...   hold tuning (see COMMANDS.md)\r\n");
+  printf("  CTRL                demo/hold status\r\n");
   printf("\r\n");
   printf("JOG positive = CCW, negative = CW.\r\n");
   printf("Before JOG: send EN 1.\r\n");
@@ -1463,6 +1467,112 @@ static void app_execute(char *line)
       Control_SetMaxForce(&control1, (float)grams);
       printf("DEMO: max force=%ld g\r\n",
              (long)(control1.max_force_g + 0.5f));
+    }
+  }
+  /* HOLD <g> — временная команда для внешнего Serial:
+   * задаёт целевой вес и запускает удержание. HOLD 0 — стоп. */
+  else if (strcmp(cmd, "hold") == 0)
+  {
+    int grams = (arg1 != NULL) ? atoi(arg1) : -1;
+
+    if (grams == 0)
+    {
+      Control_Stop(&control1);
+      printf("HOLD: off\r\n");
+    }
+    else if (grams > 0)
+    {
+      app_stream_sensor = NULL;
+      app_fast_sensor = NULL;
+
+      Control_SetTarget(&control1, (float)grams);
+
+      if (Control_StartHold(&control1))
+      {
+        printf("HOLD: ON, target=%d g, dir=%d\r\n",
+               (int)(control1.target_force_g + 0.5f),
+               (int)control1.hold_dir);
+      }
+      else
+      {
+        printf("HOLD: not ready (sensor/limits?)\r\n");
+      }
+    }
+    else
+    {
+      Control_PrintStatus(&control1);
+    }
+  }
+  else if (strcmp(cmd, "target") == 0)
+  {
+    int grams = (arg1 != NULL) ? atoi(arg1) : 0;
+
+    if (grams <= 0)
+    {
+      printf("Usage: TARGET <grams>\r\n");
+    }
+    else
+    {
+      Control_SetTarget(&control1, (float)grams);
+      printf("HOLD: target=%d g\r\n",
+             (int)(control1.target_force_g + 0.5f));
+    }
+  }
+  else if (strcmp(cmd, "holddir") == 0)
+  {
+    int dir = (arg1 != NULL) ? atoi(arg1) : 0;
+
+    if (dir != 1 && dir != -1)
+    {
+      printf("Usage: HOLDDIR 1|-1\r\n");
+    }
+    else
+    {
+      Control_SetHoldDir(&control1, (int8_t)dir);
+      printf("HOLD: dir=%d\r\n", (int)control1.hold_dir);
+    }
+  }
+  else if (strcmp(cmd, "holdkp") == 0)
+  {
+    float kp = (arg1 != NULL) ? (float)atof(arg1) : 0.0f;
+
+    if (kp <= 0.0f)
+    {
+      printf("Usage: HOLDKP <rpm/g>\r\n");
+    }
+    else
+    {
+      Control_SetHoldKp(&control1, kp);
+      printf("HOLD: kp=%ld/1000 RPM/g\r\n",
+             (long)(control1.hold_kp * 1000.0f + 0.5f));
+    }
+  }
+  else if (strcmp(cmd, "holdmax") == 0)
+  {
+    int rpm = (arg1 != NULL) ? atoi(arg1) : 0;
+
+    if (rpm <= 0)
+    {
+      printf("Usage: HOLDMAX <rpm>\r\n");
+    }
+    else
+    {
+      Control_SetHoldMaxRpm(&control1, (int16_t)rpm);
+      printf("HOLD: max=%d RPM\r\n", (int)control1.hold_max_rpm);
+    }
+  }
+  else if (strcmp(cmd, "holddb") == 0)
+  {
+    int grams = (arg1 != NULL) ? atoi(arg1) : 0;
+
+    if (grams <= 0)
+    {
+      printf("Usage: HOLDDB <grams>\r\n");
+    }
+    else
+    {
+      Control_SetHoldDeadband(&control1, (int16_t)grams);
+      printf("HOLD: deadband=%d g\r\n", (int)control1.hold_deadband_g);
     }
   }
   /* DEMO 1|0 — включить/выключить демо. */
