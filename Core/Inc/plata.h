@@ -114,6 +114,10 @@ typedef enum
  * hold_kp                — RPM на 1 г ошибки;
  * hold_max_rpm           — ограничение скорости в HOLD;
  * hold_deadband_g        — зона нечувствительности вокруг цели;
+ * move_active            — 1, включён режим абсолютной позиции (слайдер);
+ * move_target_travel     — целевой ход от home, counts;
+ * move_max_rpm           — ограничение скорости в MOVE;
+ * move_deadband_counts   — точность остановки в MOVE, counts;
  * read_failures          — счётчик подряд идущих ошибок чтения;
  * jog_failures           — счётчик подряд идущих ошибок команды скорости;
  * shock_active           — 1, пока идёт аварийный отвод после удара;
@@ -164,6 +168,11 @@ typedef struct
   float hold_kp;
   int16_t hold_max_rpm;
   int16_t hold_deadband_g;
+
+  uint8_t move_active;
+  int32_t move_target_travel;
+  int16_t move_max_rpm;
+  int16_t move_deadband_counts;
 
   int16_t last_cmd_rpm;
   int32_t last_position;
@@ -245,6 +254,8 @@ void Control_SetHoldDir(Control *control, int8_t dir);
 void Control_SetHoldKp(Control *control, float kp);
 void Control_SetHoldMaxRpm(Control *control, int16_t rpm);
 void Control_SetHoldDeadband(Control *control, int16_t grams);
+
+uint8_t Control_StartMove(Control *control, float percent);
 
 void Control_PrintStatus(Control *control);
 

@@ -68,15 +68,14 @@
 ```text
 App_Loop()
   ├── app_jog_tick()        — остановить ручной JOG, если истекло время
-  ├── app_move_tick()       — автостоп MOVE, если команда не повторена за 1 с
-  ├── Control_Loop()        — шаг демо (не чаще 50 мс)
+  ├── Control_Loop()        — шаг DEMO/HOLD/MOVE (не чаще 50 мс)
   ├── app_fast_tick()       — быстрый поток FAST, если включён
   │   или app_stream_tick() — обычный поток STREAM
   ├── app_cli_poll()        — разобрать команду, если пришла строка
-  └── LED: горит при активном DEMO
+  └── LED: горит при активном DEMO/HOLD
 ```
 
-Порядок важен: сначала безопасность (JOG/демо), потом вывод, потом CLI.
+Порядок важен: сначала безопасность (JOG/контур), потом вывод, потом CLI.
 
 ---
 
@@ -390,22 +389,39 @@ error = target_force - force
 
 ## 8b. Слайдер `MOVE 0..100`
 
-`MOVE <percent> [dir]` — ручное движение для внешнего слайдера.
-Процент линейно пересчитывается в скорость:
+`MOVE <percent>` — абсолютная позиция каретки для внешнего слайдера.
+0% — home, 100% — дальний рабочий предел:
 
 ```c
-rpm = (percent * JOG_MAX_RPM + 50) / 100;   /* JOG_MAX_RPM = 30 */
-rpm *= dir;                                  /* dir = +1 или -1 */
+max_target = max_travel - far_margin;
+target = percent * max_target / 100;
 ```
 
-- `MOVE 0` — `app_stop_motor()`.
-- Отрицательный процент (`MOVE -40`) сам переворачивает `dir`.
-- `Motor_Jog(rpm, 180)` отправляет F6 с ускорением 180.
-- `app_move_last_tick` обновляется при каждой команде.
-- `app_move_tick()` в главном цикле останавливает мотор, если прошло
-  больше `APP_MOVE_TIMEOUT_MS` (1000 мс).
-- `MOVE` выключает `DEMO`/`HOLD` и потоки `STREAM`/`FAST`, но не
-  проверяет мягкие пределы — это ручной режим.
+`Control_StartMove()` проверяет датчик и пределы, включает `move_active`
+и сбрасывает `DEMO`/`HOLD`. В `Control_Loop()` режим MOVE идёт после
+HOLD и до обычной логики демо:
+
+```c
+error = move_target_travel - travel;
+if (|error| <= move_deadband) stop;
+else {
+    speed = sqrt(2 * 180 RPM/s * |error| / 2228 counts/RPM);
+    speed = clamp(speed, 1, 30 RPM);
+    if (error > 0) rpm = +motor_sign * speed;
+    else           rpm = -motor_sign * speed;
+}
+```
+
+- `move_deadband_counts = 1000` — примерно 0.5% слайдера.
+- Кривая `sqrt(2·a·error)` соответствует торможению F6 `acc=180`.
+- У home скорость ограничена 8 RPM, но только при движении **к**
+  home и `travel < 20000`.
+- Жёсткие упоры: `travel <= 0` и `travel >= max_travel - far_margin`.
+- Повтор той же позиции игнорируется, чтобы не сбрасывать окно
+  детектора удара.
+- При перегрузке `move_target_travel` сдвигается в текущую точку.
+- При ударе цель меняется на безопасную точку отвода.
+- `STOP` вызывает `Control_Stop()` и снимает `move_active`.
 
 ## 9. Сквозной пример: нажатие → движение
 
