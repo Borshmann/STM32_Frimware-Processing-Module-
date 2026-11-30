@@ -109,13 +109,8 @@ typedef enum
  * release_g              — порог возврата;
  * max_force_g            — аварийный порог перегрузки, граммы;
  * hold_active            — 1, включён режим удержания целевого усилия;
- * hold_dir               — знак F6, при котором сила растёт;
  * target_force_g         — целевое усилие, граммы;
- * hold_kp                — RPM на 1 г ошибки;
- * hold_max_rpm           — ограничение скорости в HOLD;
- * hold_deadband_g        — зона нечувствительности вокруг цели;
- * hold_waiting           — 1, HOLD ждёт нажатия/возвращается home;
- * move_active            — 1, включён режим абсолютной позиции (слайдер);
+ * read_failures          — счётчик подряд идущих ошибок чтения;
  * move_target_travel     — целевой ход от home, counts;
  * move_max_rpm           — ограничение скорости в MOVE;
  * move_deadband_counts   — точность остановки в MOVE, counts;
@@ -164,12 +159,7 @@ typedef struct
   float max_force_g;
 
   uint8_t hold_active;
-  int8_t hold_dir;
   float target_force_g;
-  float hold_kp;
-  int16_t hold_max_rpm;
-  int16_t hold_deadband_g;
-  uint8_t hold_waiting;
 
   uint8_t move_active;
   int32_t move_target_travel;
@@ -252,10 +242,6 @@ void Control_SetMaxForce(Control *control, float grams);
 
 uint8_t Control_StartHold(Control *control);
 void Control_SetTarget(Control *control, float grams);
-void Control_SetHoldDir(Control *control, int8_t dir);
-void Control_SetHoldKp(Control *control, float kp);
-void Control_SetHoldMaxRpm(Control *control, int16_t rpm);
-void Control_SetHoldDeadband(Control *control, int16_t grams);
 
 uint8_t Control_StartMove(Control *control, float percent);
 

@@ -232,12 +232,7 @@ void Control_Init(Control *control, Sensor *sensor, Motor *motor)
   control->release_g = 15;
   control->max_force_g = CONTROL_DEFAULT_MAX_FORCE_G;
   control->hold_active = 0U;
-  control->hold_dir = 1;
   control->target_force_g = 300.0f;
-  control->hold_kp = 0.02f;
-  control->hold_max_rpm = 5;
-  control->hold_deadband_g = 10;
-  control->hold_waiting = 0U;
   control->move_active = 0U;
   control->move_target_travel = 0;
   control->move_max_rpm = CONTROL_MOVE_MAX_RPM;
@@ -473,7 +468,6 @@ uint8_t Control_StartHold(Control *control)
 
   control->active = 1U;
   control->hold_active = 1U;
-  control->hold_waiting = 1U;
   control->move_active = 0U;
   control->read_failures = 0U;
   control->jog_failures = 0U;
@@ -570,77 +564,6 @@ void Control_SetTarget(Control *control, float grams)
   control->target_force_g = grams;
 }
 
-/* Задаёт знак F6, при котором сила растёт: +1 или -1. */
-void Control_SetHoldDir(Control *control, int8_t dir)
-{
-  if (control == NULL)
-  {
-    return;
-  }
-
-  control->hold_dir = (dir < 0) ? -1 : 1;
-}
-
-/* Задаёт коэффициент P-регулятора HOLD, RPM на 1 грамм ошибки. */
-void Control_SetHoldKp(Control *control, float kp)
-{
-  if (control == NULL)
-  {
-    return;
-  }
-
-  if (kp < 0.001f)
-  {
-    kp = 0.001f;
-  }
-  if (kp > 0.5f)
-  {
-    kp = 0.5f;
-  }
-
-  control->hold_kp = kp;
-}
-
-/* Ограничивает скорость в HOLD, 1..30 RPM. */
-void Control_SetHoldMaxRpm(Control *control, int16_t rpm)
-{
-  if (control == NULL)
-  {
-    return;
-  }
-
-  if (rpm < 1)
-  {
-    rpm = 1;
-  }
-  if (rpm > 30)
-  {
-    rpm = 30;
-  }
-
-  control->hold_max_rpm = rpm;
-}
-
-/* Задаёт зону нечувствительности вокруг цели, граммы. */
-void Control_SetHoldDeadband(Control *control, int16_t grams)
-{
-  if (control == NULL)
-  {
-    return;
-  }
-
-  if (grams < 2)
-  {
-    grams = 2;
-  }
-  if (grams > 100)
-  {
-    grams = 100;
-  }
-
-  control->hold_deadband_g = grams;
-}
-
 /* Проверяет готовность датчика, мотора и пределов и включает демо. */
 uint8_t Control_Start(Control *control)
 {
@@ -660,7 +583,6 @@ uint8_t Control_Start(Control *control)
 
   control->active = 1U;
   control->hold_active = 0U;
-  control->hold_waiting = 0U;
   control->move_active = 0U;
   control->read_failures = 0U;
   control->jog_failures = 0U;
@@ -689,7 +611,6 @@ void Control_Stop(Control *control)
   /* Снимаем флаг демо и сбрасываем последнюю команду. */
   control->active = 0U;
   control->hold_active = 0U;
-  control->hold_waiting = 0U;
   control->move_active = 0U;
   control->last_cmd_rpm = 0;
   control->shock_active = 0U;
@@ -764,205 +685,48 @@ void Control_Loop(Control *control)
     travel = control->max_travel;
   }
 
-  /*
-   * Детектор удара.
-   *
-   * shock_min_force — минимум силы в текущем окне 250 мс.
-   * Если сила выросла на 800 г за это окно и достигла 800 г,
-   * считаем это ударом, а не плавным нажатием.
-   *
-   * Окно сбрасывается каждые 250 мс или при новом минимуме:
-   * медленный рост силы не должен считаться ударом.
-   */
-  if (!control->shock_active)
+
+  /* HOLD: same force->speed law as AUTO, but with a target weight.
+   * force < target -> move to base, more force = faster.
+   * force >= target -> stop and hold.
+   * force <= RELEASE -> return home. */
+  if (control->hold_active)
   {
-    if (((HAL_GetTick() - control->shock_window_tick) >
-         CONTROL_SHOCK_WINDOW_MS) ||
-        (force < control->shock_min_force))
-    {
-      control->shock_min_force = force;
-      control->shock_window_tick = HAL_GetTick();
-    }
-
-    if ((force >= CONTROL_SHOCK_MIN_G) &&
-        ((force - control->shock_min_force) >= CONTROL_SHOCK_DELTA_G))
-    {
-      int32_t retract_target;
-
-      /* Уходим в far=0. Тормозить начинаем за SHOCK_BRAKE_COUNTS
-       * до 0: max_travel - 35000. */
-      retract_target = control->max_travel - CONTROL_SHOCK_BRAKE_COUNTS;
-      if (retract_target < 0)
-      {
-        retract_target = 0;
-      }
-
-      control->shock_active = 1U;
-      control->shock_holding = 0U;
-      control->shock_hold_tick = 0U;
-      control->hold_active = 0U;
-      control->hold_waiting = 0U;
-      /* Если ехали по слайдеру — после отвода остаёмся в безопасной
-       * точке, а не возвращаемся к старой цели. */
-      if (control->move_active)
-      {
-        control->move_target_travel = retract_target;
-      }
-      control->shock_target_travel = retract_target;
-    }
-  }
-
-  if (control->shock_active)
-  {
-    /*
-     * Аварийный отвод в far=0 на максимальной скорости.
-     * Тормозить начинаем за SHOCK_BRAKE_COUNTS до 0.
-     * После остановки ждём SHOCK_HOLD_MS (1 с), затем
-     * возвращаемся к обычной логике. Это тестовый режим.
-     */
-    if (travel <
-        (control->shock_target_travel - CONTROL_SHOCK_STOP_TOLERANCE))
-    {
-      target_rpm = (int16_t)(control->motor_sign * control->max_rpm);
-      control->shock_holding = 0U;
-      control->shock_hold_tick = 0U;
-    }
-    else
+    if (force >= control->target_force_g)
     {
       target_rpm = 0;
-
-      if (!control->shock_holding)
-      {
-        control->shock_holding = 1U;
-        control->shock_hold_tick = HAL_GetTick();
-      }
-      else if ((HAL_GetTick() - control->shock_hold_tick) >=
-               CONTROL_SHOCK_HOLD_MS)
-      {
-        control->shock_active = 0U;
-        control->shock_holding = 0U;
-        control->shock_hold_tick = 0U;
-        control->shock_min_force = 1000000.0f;
-        control->shock_window_tick = HAL_GetTick();
-        /* MOVE после удара не возвращаем к старой цели: остаёмся
-         * в безопасной точке отвода до новой команды со слайдера. */
-        if (control->move_active)
-        {
-          control->move_target_travel = travel;
-        }
-      }
     }
-  }
-  /* Перегрузка в любую сторону. Демо не выключаем: когда сила
-   * вернётся в норму, логика продолжит работать. */
-  else if (force > control->max_force_g || force < -control->max_force_g)
-  {
-    /* Перегрузка: останавливаем движение, но демо не выключаем —
-     * после отпускания датчика логика сможет продолжить работу.
-     * В MOVE цель сдвигаем в текущую точку, чтобы не давить снова. */
-    if (control->move_active)
+    else if (force >= (float)control->deadband_g)
     {
-      control->move_target_travel = travel;
-    }
-    if (control->last_cmd_rpm != 0)
-    {
-      (void)Motor_Stop(control->motor);
-      control->last_cmd_rpm = 0;
-    }
-    return;
-  }
-  /* Режим HOLD: старт с home и ожидание нажатия.
-   *
-   * hold_waiting = 1:
-   *   - если каретка не у home, возвращаемся на return_rpm;
-   *   - у home стоим, пока сила не превысит DEADBAND.
-   *
-   * После нажатия работает P-регулятор цели:
-   *   force < target -> давим в hold_dir (к основанию);
-   *   force > target -> отступаем в противоположную сторону (home);
-   *   force <= RELEASE -> снова home и ожидание следующего нажатия.
-   */
-  else if (control->hold_active)
-  {
-    if (control->hold_waiting)
-    {
-      if (travel > control->home_margin)
+      if (travel < (control->max_travel - control->far_margin))
       {
-        target_rpm = (int16_t)(-control->motor_sign * control->return_rpm);
-      }
-      else
-      {
-        target_rpm = 0;
-
-        if (force >= (float)control->deadband_g)
-        {
-          control->hold_waiting = 0U;
-        }
-      }
-    }
-    else if (force <= (float)control->release_g)
-    {
-      control->hold_waiting = 1U;
-
-      if (travel > control->home_margin)
-      {
-        target_rpm = (int16_t)(-control->motor_sign * control->return_rpm);
-      }
-      else
-      {
-        target_rpm = 0;
-      }
-    }
-    else
-    {
-      float error = control->target_force_g - force;
-      float abs_error = (error < 0.0f) ? -error : error;
-
-      if (abs_error <= (float)control->hold_deadband_g)
-      {
-        target_rpm = 0;
-      }
-      else
-      {
-        float speed = abs_error * control->hold_kp;
-        int8_t travel_dir;
+        float speed = (force - (float)control->deadband_g) *
+                      control->gain_rpm_per_g;
 
         if (speed < 1.0f)
         {
           speed = 1.0f;
         }
-        if (speed > (float)control->hold_max_rpm)
+        if (speed > (float)control->max_rpm)
         {
-          speed = (float)control->hold_max_rpm;
+          speed = (float)control->max_rpm;
         }
 
-        if (error > 0.0f)
-        {
-          target_rpm = (int16_t)(control->hold_dir * (int16_t)speed);
-        }
-        else
-        {
-          target_rpm = (int16_t)(-control->hold_dir * (int16_t)speed);
-        }
-
-        /* Мягкие пределы: не давим за far и не отступаем за home. */
-        travel_dir = (int8_t)(((target_rpm > 0) ? 1 : -1) *
-                              control->motor_sign);
-        if ((travel_dir > 0) &&
-            (travel >= (control->max_travel - control->far_margin)))
-        {
-          target_rpm = 0;
-        }
-        if ((travel_dir < 0) && (travel <= control->home_margin))
-        {
-          target_rpm = 0;
-        }
+        target_rpm = (int16_t)(control->motor_sign * (int16_t)speed);
       }
     }
+    else if (force <= (float)control->release_g)
+    {
+      if (travel > control->home_margin)
+      {
+        target_rpm = (int16_t)(-control->motor_sign * control->return_rpm);
+      }
+    }
+    else
+    {
+      target_rpm = 0;
+    }
   }
-  /* Режим MOVE: абсолютная позиция по слайдеру.
-   * Тормозная кривая v = sqrt(2*a*error) даёт плавный подход,
-   * без перелёта и без «пилы» вокруг цели. */
   else if (control->move_active)
   {
     int32_t max_target = control->max_travel - control->far_margin;
@@ -1106,7 +870,6 @@ void Control_PrintStatus(Control *control)
   int32_t gain100;
   int32_t target_g;
   int32_t error_g;
-  int32_t hkp1000;
 
   if (control == NULL)
   {
@@ -1120,7 +883,6 @@ void Control_PrintStatus(Control *control)
   error_g = (int32_t)((control->target_force_g - control->last_force_g) +
                       ((control->target_force_g >= control->last_force_g) ?
                        0.5f : -0.5f));
-  hkp1000 = (int32_t)(control->hold_kp * 1000.0f + 0.5f);
 
   printf("DEMO=%s HOLD=%s MOVE=%s force=",
          (control->active && !control->hold_active &&
@@ -1149,24 +911,17 @@ void Control_PrintStatus(Control *control)
          (long)control->home_pos,
          (long)control->far_pos);
 
-  printf(" gain=%ld.%02ld maxrpm=%d dir=%d db=%d rel=%d maxf=%ld shock=%d marg=%ld/%ld hold=%s tgt=%ld err=%ld hdir=%d hkp=%ld hmax=%d hdb=%d mtgt=%ld hwait=%d\r\n",
+  printf(" gain=%ld.%02ld maxrpm=%d dir=%d db=%d rel=%d marg=%ld/%ld hold=%s tgt=%ld err=%ld mtgt=%ld\r\n",
          (long)(gain100 / 100),
          (long)(gain100 % 100),
          (int)control->max_rpm,
          (int)control->motor_sign,
          (int)control->deadband_g,
          (int)control->release_g,
-         (long)(control->max_force_g + 0.5f),
-         (int)control->shock_active,
          (long)control->home_margin,
          (long)control->far_margin,
          control->hold_active ? "ON" : "OFF",
          (long)target_g,
          (long)error_g,
-         (int)control->hold_dir,
-         (long)hkp1000,
-         (int)control->hold_max_rpm,
-         (int)control->hold_deadband_g,
-         (long)control->move_target_travel,
-         (int)control->hold_waiting);
+         (long)control->move_target_travel);
 }

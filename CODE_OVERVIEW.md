@@ -118,7 +118,7 @@ arg2 = strtok(NULL, " \t");   // третий
 - `R`, `R1`, `R2`, `B1`, `B2`, `STREAM`, `FAST`;
 - `T1`, `T2`, `CAL1`, `CAL2`, `COEF`;
 - `PING`, `POS`, `HOME`, `LIMIT`, `MARGIN`;
-- `DIR`, `GAIN`, `MAXRPM`, `RETURN`, `DEADBAND`, `RELEASE`, `MAXFORCE`;
+- `DIR`, `GAIN`, `MAXRPM`, `RETURN`, `DEADBAND`, `RELEASE`;
 - `DEMO`, `CTRL`;
 - `MODE`, `UNLOCK`, `RECOVER`, `EN`, `JOG`, `STOP`;
 - `VERSION`, `CLOCK`.
@@ -274,11 +274,7 @@ travel = (position - home_pos) * encoder_sign
 1. **Читает силу** — медиана 5 сырых отсчётов.
 2. **Читает позицию** MKS.
 3. **Считает travel** и ограничивает его `0..max_travel`.
-4. **Проверяет удар**: рост ≥2000 г (больше 2 кг) за ≤250 мс →
-   аварийный отвод в far=0 на `MAXRPM` с ранним торможением,
-   затем пауза 1 с.
-5. **Проверяет перегрузку**: `|force| > max_force_g` (2000 г) → стоп.
-6. **Выбирает режим:**
+4. **Выбирает режим:**
 
 ```text
 force >= deadband (30 г):
@@ -293,11 +289,11 @@ force <= release (15 г):
     target = 0                         // гистерезис, стоим
 ```
 
-6. **Мягкие пределы:**
+5. **Мягкие пределы:**
    - движение от home запрещено, если `travel >= max_travel - far_margin`;
    - возврат запрещён, если `travel <= home_margin`.
-7. **Отправляет F6** только если `target` изменился.
-8. **Ошибки:** 20 подряд ошибок чтения или F6 → `Control_Stop`.
+6. **Отправляет F6** только если `target` изменился.
+7. **Ошибки:** 20 подряд ошибок чтения или F6 → `Control_Stop`.
 
 ### Почему так
 
@@ -319,8 +315,6 @@ maxrpm=90
 return=20 RPM
 deadband=30 г
 release=15 г
-overload=2000 г (MAXFORCE)
-shock: +2000 г (больше 2 кг) за 250 мс → отвод в 0 на MAXRPM, торможение за 35000 counts, пауза 1 с
 ```
 
 Рабочий ход между запасами:
@@ -367,33 +361,28 @@ HOLD 300
 
 `HOLD 0` — стоп. `TARGET 300` — поменять цель без перезапуска.
 
-Алгоритм:
+Алгоритм — тот же, что в демо, но с целевым весом:
 
 ```text
-hold_waiting = 1:
-    если travel > home_margin -> едем home на return_rpm
-    иначе стоим; force >= DEADBAND -> hold_waiting = 0
-
-hold_waiting = 0:
-    force <= RELEASE -> hold_waiting = 1, возврат home
-    иначе error = target - force
-        |error| <= HOLDDB -> стоим
-        error > 0         -> +hold_dir (к основанию)
-        error < 0         -> -hold_dir (home)
+force >= target      -> стоим, держим
+force >= DEADBAND    -> speed = (force - DEADBAND) * GAIN
+                        speed = clamp(speed, 1, MAXRPM)
+                        target = motor_sign * speed   // к основанию
+force <= RELEASE     -> target = -motor_sign * return_rpm  // home
+между RELEASE и DEADBAND -> стоим
 ```
 
-`HOLD` стартует с home и ждёт нажатия: при пустом датчике каретка
-не едет к цели. После нажатия работает P-регулятор целевого веса.
-
-- `hold_dir` — знак F6, при котором сила растёт.
-- Мягкие пределы не дают давить за far и отступать за home.
-- Защита от удара и перегрузки работает как в демо.
+- `target_force_g` задаётся `HOLD <г>` / `TARGET <г>`.
+- При пустом датчике HOLD остаётся home.
+- При нажатии едет к основанию; чем больше сила, тем быстрее.
+- При достижении цели останавливается.
+- Отдельных `HOLDKP`/`HOLDMAX`/`HOLDDB`/`HOLDDIR` нет: используются
+  `GAIN`, `MAXRPM`, `DEADBAND`, `RELEASE`.
+- Мягкие пределы не дают выехать за far.
+- Защита от удара и перегрузки временно отключена.
 - LED горит, пока `HOLD` активен.
 - Пока `HOLD` активен, `app_hold_report()` каждые 100 мс печатает
   `W:<граммы>` с одним знаком после точки (10 Гц).
-
-Настройки по умолчанию: `target=300 г`, `kp=0.02 RPM/г`,
-`max=5 RPM`, `deadband=10 г`, `dir=+1`.
 
 ## 8b. Слайдер `MOVE 0..100`
 
@@ -425,10 +414,7 @@ else {
 - У home скорость ограничена 8 RPM, но только при движении **к**
   home и `travel < 20000`.
 - Жёсткие упоры: `travel <= 0` и `travel >= max_travel - far_margin`.
-- Повтор той же позиции игнорируется, чтобы не сбрасывать окно
-  детектора удара.
-- При перегрузке `move_target_travel` сдвигается в текущую точку.
-- При ударе цель меняется на безопасную точку отвода.
+- Повтор той же позиции игнорируется, чтобы не перезапускать движение.
 - `STOP` вызывает `Control_Stop()` и снимает `move_active`.
 
 ## 9. Сквозной пример: нажатие → движение
