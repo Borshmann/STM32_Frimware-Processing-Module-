@@ -64,6 +64,15 @@ static uint32_t app_jog_end_tick = 0U;
 static uint8_t app_led_on = 0U;
 
 /*
+ * Ручное движение «слайдером»: MOVE 0..100.
+ * Команда должна повторяться хотя бы раз в секунду, иначе мотор
+ * остановится (защита от обрыва связи).
+ */
+#define APP_MOVE_TIMEOUT_MS 1000U
+static uint8_t app_move_active = 0U;
+static uint32_t app_move_last_tick = 0U;
+
+/*
  * ВРЕМЕННО: калибровка для текущего датчика и монтажа.
  * Позже заменить хранением во flash или перекалибровкой через T1/CAL1.
  */
@@ -689,6 +698,7 @@ static void app_stop_motor(void)
 {
   (void)Motor_Stop(&motor1);
   app_jog_active = 0U;
+  app_move_active = 0U;
 }
 
 /* JOG: запускает вращение на заданное время.
@@ -696,6 +706,8 @@ static void app_stop_motor(void)
 static void app_start_jog(int16_t rpm, uint32_t duration_ms)
 {
   uint8_t enabled = 0U;
+
+  app_move_active = 0U;
 
   if (!Motor_ReadEnable(&motor1, &enabled))
   {
@@ -733,6 +745,18 @@ static void app_jog_tick(void)
     app_jog_active = 0U;
     (void)Motor_Stop(&motor1);
     printf("\r\nJOG auto-stop\r\n> ");
+  }
+}
+
+/* Автостоп ручного MOVE, если команда не повторялась больше 1 с. */
+static void app_move_tick(void)
+{
+  if (app_move_active &&
+      ((HAL_GetTick() - app_move_last_tick) >= APP_MOVE_TIMEOUT_MS))
+  {
+    app_move_active = 0U;
+    (void)Motor_Stop(&motor1);
+    printf("\r\nMOVE timeout\r\n> ");
   }
 }
 
@@ -846,6 +870,7 @@ static void app_auto_demo(void)
   Control_Stop(&control1);
   (void)Motor_Stop(&motor1);
   app_jog_active = 0U;
+  app_move_active = 0U;
   app_stream_stop();
 
   /* Шаг 2. Переинициализируем датчик 1. Второй датчик пробуем
@@ -965,6 +990,7 @@ static void app_print_help(void)
   printf("  PING / POS / HOME MKS status / position / homing\r\n");
   printf("  EN 1|0            enable/disable motor\r\n");
   printf("  JOG <rpm> [ms]    manual run, max +/-30 RPM\r\n");
+  printf("  MOVE <0..100> [1|-1]  manual slider, repeat <1s, 0=stop\r\n");
   printf("  STOP              stop motor\r\n");
   printf("  RECOVER           broadcast MKS recovery\r\n");
   printf("\r\n");
@@ -1484,6 +1510,7 @@ static void app_execute(char *line)
     {
       app_stream_sensor = NULL;
       app_fast_sensor = NULL;
+      app_move_active = 0U;
 
       Control_SetTarget(&control1, (float)grams);
 
@@ -1589,6 +1616,7 @@ static void app_execute(char *line)
     {
       app_stream_sensor = NULL;
       app_fast_sensor = NULL;
+      app_move_active = 0U;
 
       if (Control_Start(&control1))
       {
@@ -1672,6 +1700,75 @@ static void app_execute(char *line)
     else
     {
       printf("MKS: enable command failed\r\n");
+    }
+  }
+  /* MOVE <0..100> [1|-1] — непрерывное движение «слайдером».
+   * 0..100% от JOG_MAX_RPM; команду надо повторять хотя бы раз в 1 с. */
+  else if (strcmp(cmd, "move") == 0)
+  {
+    int percent = (arg1 != NULL) ? atoi(arg1) : 0;
+    int dir = (arg2 != NULL) ? atoi(arg2) : 1;
+    int rpm;
+    uint8_t enabled = 0U;
+
+    if (dir != 1 && dir != -1)
+    {
+      dir = 1;
+    }
+
+    if (percent < 0)
+    {
+      percent = -percent;
+      dir = -dir;
+    }
+
+    if (percent == 0)
+    {
+      app_stop_motor();
+      printf("MOVE: stop\r\n");
+    }
+    else
+    {
+      if (percent > 100)
+      {
+        percent = 100;
+      }
+
+      if (!Motor_ReadEnable(&motor1, &enabled) || !enabled)
+      {
+        printf("MOVE: motor offline/disabled. Send EN 1\r\n");
+      }
+      else
+      {
+        rpm = (percent * JOG_MAX_RPM + 50) / 100;
+        if (rpm < 1)
+        {
+          rpm = 1;
+        }
+        rpm *= dir;
+
+        if (control1.active || app_jog_active)
+        {
+          Control_Stop(&control1);
+        }
+
+        app_jog_active = 0U;
+        app_stream_sensor = NULL;
+        app_fast_sensor = NULL;
+
+        if (Motor_Jog(&motor1, (int16_t)rpm, 180U))
+        {
+          app_move_active = 1U;
+          app_move_last_tick = HAL_GetTick();
+          printf("MOVE: %d%% = %d RPM, dir=%d, timeout 1s\r\n",
+                 percent, rpm, dir);
+        }
+        else
+        {
+          app_move_active = 0U;
+          printf("MOVE: command failed\r\n");
+        }
+      }
     }
   }
   /* JOG <rpm> [ms] — ручное вращение с автостопом. */
@@ -1787,6 +1884,7 @@ void App_Init(I2C_HandleTypeDef *i2c1,
   app_line_len = 0U;
   app_line_ready = 0U;
   app_jog_active = 0U;
+  app_move_active = 0U;
   app_led_on = 0U;
   HAL_GPIO_WritePin(STATUS_LED_GPIO_Port, STATUS_LED_Pin, GPIO_PIN_SET);
   app_stream_sensor = NULL;
@@ -1811,8 +1909,9 @@ void App_Init(I2C_HandleTypeDef *i2c1,
  *   JOG-автостоп, шаг демо, потоки STREAM/FAST, CLI и LED (DEMO). */
 void App_Loop(void)
 {
-  /* 1. Проверяем, не истекло ли время ручного JOG. */
+  /* 1. Проверяем таймауты ручного JOG и MOVE. */
   app_jog_tick();
+  app_move_tick();
   /* 2. Один шаг демо: сила → скорость/возврат. */
   Control_Loop(&control1);
 
