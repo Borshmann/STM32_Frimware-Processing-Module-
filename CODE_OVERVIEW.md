@@ -367,17 +367,23 @@ HOLD 300
 
 `HOLD 0` — стоп. `TARGET 300` — поменять цель без перезапуска.
 
-Алгоритм (P-регулятор):
+Алгоритм:
 
 ```text
-error = target_force - force
-если |error| <= hold_deadband: speed = 0
-иначе:
-    speed = |error| * hold_kp
-    speed = clamp(speed, 1, hold_max_rpm)
-    error > 0 -> target = +hold_dir * speed
-    error < 0 -> target = -hold_dir * speed
+hold_waiting = 1:
+    если travel > home_margin -> едем home на return_rpm
+    иначе стоим; force >= DEADBAND -> hold_waiting = 0
+
+hold_waiting = 0:
+    force <= RELEASE -> hold_waiting = 1, возврат home
+    иначе error = target - force
+        |error| <= HOLDDB -> стоим
+        error > 0         -> +hold_dir (к основанию)
+        error < 0         -> -hold_dir (home)
 ```
+
+`HOLD` стартует с home и ждёт нажатия: при пустом датчике каретка
+не едет к цели. После нажатия работает P-регулятор целевого веса.
 
 - `hold_dir` — знак F6, при котором сила растёт.
 - Мягкие пределы не дают давить за far и отступать за home.

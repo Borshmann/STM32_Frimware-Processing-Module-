@@ -237,6 +237,7 @@ void Control_Init(Control *control, Sensor *sensor, Motor *motor)
   control->hold_kp = 0.02f;
   control->hold_max_rpm = 5;
   control->hold_deadband_g = 10;
+  control->hold_waiting = 0U;
   control->move_active = 0U;
   control->move_target_travel = 0;
   control->move_max_rpm = CONTROL_MOVE_MAX_RPM;
@@ -472,6 +473,7 @@ uint8_t Control_StartHold(Control *control)
 
   control->active = 1U;
   control->hold_active = 1U;
+  control->hold_waiting = 1U;
   control->move_active = 0U;
   control->read_failures = 0U;
   control->jog_failures = 0U;
@@ -658,6 +660,7 @@ uint8_t Control_Start(Control *control)
 
   control->active = 1U;
   control->hold_active = 0U;
+  control->hold_waiting = 0U;
   control->move_active = 0U;
   control->read_failures = 0U;
   control->jog_failures = 0U;
@@ -686,6 +689,7 @@ void Control_Stop(Control *control)
   /* Снимаем флаг демо и сбрасываем последнюю команду. */
   control->active = 0U;
   control->hold_active = 0U;
+  control->hold_waiting = 0U;
   control->move_active = 0U;
   control->last_cmd_rpm = 0;
   control->shock_active = 0U;
@@ -797,6 +801,7 @@ void Control_Loop(Control *control)
       control->shock_holding = 0U;
       control->shock_hold_tick = 0U;
       control->hold_active = 0U;
+      control->hold_waiting = 0U;
       /* Если ехали по слайдеру — после отвода остаёмся в безопасной
        * точке, а не возвращаемся к старой цели. */
       if (control->move_active)
@@ -866,52 +871,92 @@ void Control_Loop(Control *control)
     }
     return;
   }
-  /* Режим HOLD: P-регулятор по ошибке усилия.
-   * Ошибка > 0 — не хватает силы, давим в hold_dir.
-   * Ошибка < 0 — перебор, отступаем в противоположную сторону. */
+  /* Режим HOLD: старт с home и ожидание нажатия.
+   *
+   * hold_waiting = 1:
+   *   - если каретка не у home, возвращаемся на return_rpm;
+   *   - у home стоим, пока сила не превысит DEADBAND.
+   *
+   * После нажатия работает P-регулятор цели:
+   *   force < target -> давим в hold_dir (к основанию);
+   *   force > target -> отступаем в противоположную сторону (home);
+   *   force <= RELEASE -> снова home и ожидание следующего нажатия.
+   */
   else if (control->hold_active)
   {
-    float error = control->target_force_g - force;
-    float abs_error = (error < 0.0f) ? -error : error;
-
-    if (abs_error <= (float)control->hold_deadband_g)
+    if (control->hold_waiting)
     {
-      target_rpm = 0;
-    }
-    else
-    {
-      float speed = abs_error * control->hold_kp;
-      int8_t travel_dir;
-
-      if (speed < 1.0f)
+      if (travel > control->home_margin)
       {
-        speed = 1.0f;
-      }
-      if (speed > (float)control->hold_max_rpm)
-      {
-        speed = (float)control->hold_max_rpm;
-      }
-
-      if (error > 0.0f)
-      {
-        target_rpm = (int16_t)(control->hold_dir * (int16_t)speed);
+        target_rpm = (int16_t)(-control->motor_sign * control->return_rpm);
       }
       else
       {
-        target_rpm = (int16_t)(-control->hold_dir * (int16_t)speed);
-      }
+        target_rpm = 0;
 
-      /* Мягкие пределы: не давим за far и не отступаем за home. */
-      travel_dir = (int8_t)(((target_rpm > 0) ? 1 : -1) *
-                            control->motor_sign);
-      if ((travel_dir > 0) &&
-          (travel >= (control->max_travel - control->far_margin)))
+        if (force >= (float)control->deadband_g)
+        {
+          control->hold_waiting = 0U;
+        }
+      }
+    }
+    else if (force <= (float)control->release_g)
+    {
+      control->hold_waiting = 1U;
+
+      if (travel > control->home_margin)
+      {
+        target_rpm = (int16_t)(-control->motor_sign * control->return_rpm);
+      }
+      else
       {
         target_rpm = 0;
       }
-      if ((travel_dir < 0) && (travel <= control->home_margin))
+    }
+    else
+    {
+      float error = control->target_force_g - force;
+      float abs_error = (error < 0.0f) ? -error : error;
+
+      if (abs_error <= (float)control->hold_deadband_g)
       {
         target_rpm = 0;
+      }
+      else
+      {
+        float speed = abs_error * control->hold_kp;
+        int8_t travel_dir;
+
+        if (speed < 1.0f)
+        {
+          speed = 1.0f;
+        }
+        if (speed > (float)control->hold_max_rpm)
+        {
+          speed = (float)control->hold_max_rpm;
+        }
+
+        if (error > 0.0f)
+        {
+          target_rpm = (int16_t)(control->hold_dir * (int16_t)speed);
+        }
+        else
+        {
+          target_rpm = (int16_t)(-control->hold_dir * (int16_t)speed);
+        }
+
+        /* Мягкие пределы: не давим за far и не отступаем за home. */
+        travel_dir = (int8_t)(((target_rpm > 0) ? 1 : -1) *
+                              control->motor_sign);
+        if ((travel_dir > 0) &&
+            (travel >= (control->max_travel - control->far_margin)))
+        {
+          target_rpm = 0;
+        }
+        if ((travel_dir < 0) && (travel <= control->home_margin))
+        {
+          target_rpm = 0;
+        }
       }
     }
   }
@@ -1104,7 +1149,7 @@ void Control_PrintStatus(Control *control)
          (long)control->home_pos,
          (long)control->far_pos);
 
-  printf(" gain=%ld.%02ld maxrpm=%d dir=%d db=%d rel=%d maxf=%ld shock=%d marg=%ld/%ld hold=%s tgt=%ld err=%ld hdir=%d hkp=%ld hmax=%d hdb=%d mtgt=%ld\r\n",
+  printf(" gain=%ld.%02ld maxrpm=%d dir=%d db=%d rel=%d maxf=%ld shock=%d marg=%ld/%ld hold=%s tgt=%ld err=%ld hdir=%d hkp=%ld hmax=%d hdb=%d mtgt=%ld hwait=%d\r\n",
          (long)(gain100 / 100),
          (long)(gain100 % 100),
          (int)control->max_rpm,
@@ -1122,5 +1167,6 @@ void Control_PrintStatus(Control *control)
          (long)hkp1000,
          (int)control->hold_max_rpm,
          (int)control->hold_deadband_g,
-         (long)control->move_target_travel);
+         (long)control->move_target_travel,
+         (int)control->hold_waiting);
 }

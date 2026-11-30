@@ -114,6 +114,7 @@ typedef enum
  * hold_kp                — RPM на 1 г ошибки;
  * hold_max_rpm           — ограничение скорости в HOLD;
  * hold_deadband_g        — зона нечувствительности вокруг цели;
+ * hold_waiting           — 1, HOLD ждёт нажатия/возвращается home;
  * move_active            — 1, включён режим абсолютной позиции (слайдер);
  * move_target_travel     — целевой ход от home, counts;
  * move_max_rpm           — ограничение скорости в MOVE;
@@ -168,6 +169,7 @@ typedef struct
   float hold_kp;
   int16_t hold_max_rpm;
   int16_t hold_deadband_g;
+  uint8_t hold_waiting;
 
   uint8_t move_active;
   int32_t move_target_travel;
