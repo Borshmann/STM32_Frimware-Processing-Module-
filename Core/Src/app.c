@@ -63,6 +63,10 @@ static uint32_t app_jog_end_tick = 0U;
 /* Текущее состояние LED: 1 — горит (цикл DEMO/HOLD активен), 0 — погашен. */
 static uint8_t app_led_on = 0U;
 
+/* Периодический вывод веса в HOLD: W:<граммы> 3 раза в секунду. */
+#define APP_HOLD_REPORT_MS 333U
+static uint32_t app_hold_report_tick = 0U;
+
 /*
  * ВРЕМЕННО: калибровка для текущего датчика и монтажа.
  * Позже заменить хранением во flash или перекалибровкой через T1/CAL1.
@@ -733,6 +737,43 @@ static void app_jog_tick(void)
     app_jog_active = 0U;
     (void)Motor_Stop(&motor1);
     printf("\r\nJOG auto-stop\r\n> ");
+  }
+}
+
+/*
+ * В HOLD раз в 333 мс печатаем только W:<граммы> с одним знаком
+ * после точки. Формат для внешнего считывания, без префиксов и prompt.
+ */
+static void app_hold_report(void)
+{
+  int32_t w10;
+
+  if (!control1.active || !control1.hold_active)
+  {
+    app_hold_report_tick = HAL_GetTick();
+    return;
+  }
+
+  if ((HAL_GetTick() - app_hold_report_tick) < APP_HOLD_REPORT_MS)
+  {
+    return;
+  }
+
+  app_hold_report_tick = HAL_GetTick();
+  w10 = (int32_t)(control1.last_force_g * 10.0f +
+                  ((control1.last_force_g >= 0.0f) ? 0.5f : -0.5f));
+
+  if (w10 < 0)
+  {
+    printf("W:-%ld.%01ld\r\n",
+           (long)((-w10) / 10),
+           (long)((-w10) % 10));
+  }
+  else
+  {
+    printf("W:%ld.%01ld\r\n",
+           (long)(w10 / 10),
+           (long)(w10 % 10));
   }
 }
 
@@ -1865,6 +1906,8 @@ void App_Loop(void)
   app_jog_tick();
   /* 2. Один шаг контура: DEMO/HOLD/MOVE. */
   Control_Loop(&control1);
+  /* 3. В HOLD — вес 3 раза в секунду в формате W:<граммы>. */
+  app_hold_report();
 
   if (app_fast_sensor != NULL)
   {
