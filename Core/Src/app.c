@@ -63,8 +63,8 @@ static uint32_t app_jog_end_tick = 0U;
 /* Текущее состояние LED: 1 — горит (цикл DEMO/HOLD активен), 0 — погашен. */
 static uint8_t app_led_on = 0U;
 
-/* Периодический вывод веса в HOLD: W:<граммы> 3 раза в секунду. */
-#define APP_HOLD_REPORT_MS 333U
+/* Периодический вывод веса в HOLD: W:<граммы> 10 раз в секунду. */
+#define APP_HOLD_REPORT_MS 100U
 static uint32_t app_hold_report_tick = 0U;
 
 /*
@@ -741,7 +741,7 @@ static void app_jog_tick(void)
 }
 
 /*
- * В HOLD раз в 333 мс печатаем только W:<граммы> с одним знаком
+ * В HOLD раз в 100 мс печатаем только W:<граммы> с одним знаком
  * после точки. Формат для внешнего считывания, без префиксов и prompt.
  */
 static void app_hold_report(void)
