@@ -63,6 +63,9 @@
 #define CONTROL_MOVE_HOME_SLOW     20000L
 #define CONTROL_MOVE_HOME_RPM      8
 
+/* HOLD: зона остановки у рабочей точки home_margin, counts. */
+#define CONTROL_HOLD_PARK_DEADBAND 1000L
+
 /* Запасы по умолчанию. В рабочей конфигурации задаются через MARGIN. */
 #define CONTROL_DEFAULT_HOME_MARGIN 300
 #define CONTROL_DEFAULT_FAR_MARGIN  1500
@@ -686,23 +689,17 @@ void Control_Loop(Control *control)
   }
 
 
-  /* HOLD: target-force regulator.
-   * force < target -> move to base (increase force);
-   * force > target -> move home (decrease force);
-   * |target - force| <= DEADBAND -> stop. */
+  /* HOLD:
+   * force < target  -> go to home_margin (243623 at current setup);
+   * force > target  -> move toward base until force drops;
+   * inside target +/- DEADBAND -> stop. */
   if (control->hold_active)
   {
-    float error = control->target_force_g - force;
-    float abs_error = (error < 0.0f) ? -error : error;
-
-    if (abs_error <= (float)control->deadband_g)
+    if (force > (control->target_force_g + (float)control->deadband_g))
     {
-      target_rpm = 0;
-    }
-    else
-    {
-      float speed = abs_error * control->gain_rpm_per_g;
-      int8_t travel_dir;
+      float excess = force - control->target_force_g -
+                     (float)control->deadband_g;
+      float speed = excess * control->gain_rpm_per_g;
 
       if (speed < 1.0f)
       {
@@ -713,27 +710,39 @@ void Control_Loop(Control *control)
         speed = (float)control->max_rpm;
       }
 
-      if (error > 0.0f)
-      {
-        target_rpm = (int16_t)(control->motor_sign * (int16_t)speed);
-      }
-      else
-      {
-        target_rpm = (int16_t)(-control->motor_sign * (int16_t)speed);
-      }
+      target_rpm = (int16_t)(control->motor_sign * (int16_t)speed);
 
-      /* Soft limits. */
-      travel_dir = (int8_t)(((target_rpm > 0) ? 1 : -1) *
-                            control->motor_sign);
-      if ((travel_dir > 0) &&
-          (travel >= (control->max_travel - control->far_margin)))
+      if (travel >= (control->max_travel - control->far_margin))
       {
         target_rpm = 0;
       }
-      if ((travel_dir < 0) && (travel <= control->home_margin))
+    }
+    else if (force < (control->target_force_g - (float)control->deadband_g))
+    {
+      int32_t park_travel = control->home_margin;
+      int32_t park_error = park_travel - travel;
+
+      if (control_abs32(park_error) > CONTROL_HOLD_PARK_DEADBAND)
       {
-        target_rpm = 0;
+        if (park_error > 0)
+        {
+          target_rpm = (int16_t)(control->motor_sign * control->return_rpm);
+        }
+        else
+        {
+          target_rpm = (int16_t)(-control->motor_sign * control->return_rpm);
+        }
+
+        if ((travel >= (control->max_travel - control->far_margin)) &&
+            (park_error > 0))
+        {
+          target_rpm = 0;
+        }
       }
+    }
+    else
+    {
+      target_rpm = 0;
     }
   }
   else if (control->move_active)

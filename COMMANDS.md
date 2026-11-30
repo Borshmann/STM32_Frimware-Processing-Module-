@@ -185,22 +185,27 @@ MOVE 100      -> travel 203623, position 55000
 | `HOLD` | Показать состояние (как `CTRL`) |
 | `TARGET <г>` | Поменять цель без перезапуска |
 
-Логика — регулятор по ошибке целевого веса:
+Логика — две позиции по силе:
 
 ```text
-error = target - force
-|error| <= DEADBAND        -> стоим
-error > 0 (force < target) -> едем к основанию (поддавливаем)
-error < 0 (force > target) -> едем home (отступаем)
-speed = |error| * GAIN, 1..MAXRPM
+force < target - DEADBAND:
+    едем в рабочую точку home_margin (243623), скорость RETURN
+
+force > target + DEADBAND:
+    едем к основанию
+    speed = (force - target - DEADBAND) * GAIN, 1..MAXRPM
+
+внутри target +/- DEADBAND:
+    стоим
 ```
 
-`HOLD 200` при пустом датчике начинает давить к основанию, пока сила
-не дойдёт до 200 г. Если сила выше 200 г — отступает home. Около
-200 г (±`DEADBAND`) стоит.
+При `force = 0`, отрицательной силе или 50 г при цели 200 г каретка
+стоит в **243623**. Если сила выше 230 г, едет к основанию, пока
+сила не спадёт. Движение к основанию ограничено `far_margin`
+(сейчас не ближе position 55000).
 
-Настройки: `GAIN`, `MAXRPM`, `DEADBAND`. `RELEASE` в HOLD не
-используется. Отдельных `HOLDKP`/`HOLDMAX`/`HOLDDB`/`HOLDDIR` больше нет.
+`RELEASE` в HOLD не используется. Отдельных `HOLDKP`/`HOLDMAX`/
+`HOLDDB`/`HOLDDIR` больше нет.
 
 Во время `HOLD` вес выводится **10 раз в секунду** (каждые 100 мс)
 отдельной строкой:
