@@ -747,6 +747,8 @@ static void app_jog_tick(void)
 static void app_hold_report(void)
 {
   int32_t w100;
+  int32_t raw;
+  float force;
 
   if (!control1.active || !control1.hold_active)
   {
@@ -760,8 +762,17 @@ static void app_hold_report(void)
   }
 
   app_hold_report_tick = HAL_GetTick();
-  w100 = (int32_t)(control1.last_force_g * 100.0f +
-                   ((control1.last_force_g >= 0.0f) ? 0.5f : -0.5f));
+
+  /* Для графика берём сырой отсчёт: медиана 5 обновляется реже и даёт
+   * ступеньки. Контур HOLD по-прежнему работает по медиане. */
+  force = control1.last_force_g;
+  if (Sensor_ReadRaw(&sensor1, &raw))
+  {
+    force = Sensor_ConvertToGrams(&sensor1, raw);
+  }
+
+  w100 = (int32_t)(force * 100.0f +
+                   ((force >= 0.0f) ? 0.5f : -0.5f));
 
   if (w100 < 0)
   {
