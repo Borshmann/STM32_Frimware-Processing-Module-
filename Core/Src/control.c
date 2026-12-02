@@ -48,7 +48,7 @@
  * и временем чтения NAU7802 (медиана из 5 отсчётов; 80 или 320 SPS —
  * зависит от RATE).
  */
-#define CONTROL_PERIOD_MS          50U
+#define CONTROL_PERIOD_MS          33U
 
 /*
  * Режим MOVE: слайдер задаёт абсолютную позицию.
