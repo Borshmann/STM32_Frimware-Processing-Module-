@@ -746,7 +746,7 @@ static void app_jog_tick(void)
  */
 static void app_hold_report(void)
 {
-  int32_t w10;
+  int32_t w100;
 
   if (!control1.active || !control1.hold_active)
   {
@@ -760,20 +760,20 @@ static void app_hold_report(void)
   }
 
   app_hold_report_tick = HAL_GetTick();
-  w10 = (int32_t)(control1.last_force_g * 10.0f +
-                  ((control1.last_force_g >= 0.0f) ? 0.5f : -0.5f));
+  w100 = (int32_t)(control1.last_force_g * 100.0f +
+                   ((control1.last_force_g >= 0.0f) ? 0.5f : -0.5f));
 
-  if (w10 < 0)
+  if (w100 < 0)
   {
-    printf("W:-%ld.%01ld\r\n",
-           (long)((-w10) / 10),
-           (long)((-w10) % 10));
+    printf("W:-%ld.%02ld\r\n",
+           (long)((-w100) / 100),
+           (long)((-w100) % 100));
   }
   else
   {
-    printf("W:%ld.%01ld\r\n",
-           (long)(w10 / 10),
-           (long)(w10 % 10));
+    printf("W:%ld.%02ld\r\n",
+           (long)(w100 / 100),
+           (long)(w100 % 100));
   }
 }
 
