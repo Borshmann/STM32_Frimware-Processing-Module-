@@ -1083,6 +1083,9 @@ static void app_print_startup(void)
 #define CALW_WARMUP_STEP_MS   5000U
 #define CALW_TARE_COUNT       3U
 #define CALW_TARE_DELAY_MS    500U
+#define CALW_TARE_SAMPLES     128U
+#define CALW_CAL_SAMPLES      128U
+#define CALW_SETTLE_MS        2000U
 
 typedef enum
 {
@@ -1206,6 +1209,8 @@ static void app_calw_handle_select(char *line)
   Sensor *sensor;
   uint32_t elapsed;
   uint8_t i;
+  int32_t tare_vals[CALW_TARE_COUNT];
+  int32_t tmp;
 
   if (*line == '\0')
   {
@@ -1276,12 +1281,15 @@ static void app_calw_handle_select(char *line)
 
   for (i = 0U; i < CALW_TARE_COUNT; i++)
   {
-    if (!Sensor_Tare(sensor))
+    if (!Sensor_ReadAverage(sensor, CALW_TARE_SAMPLES, &tare_vals[i]))
     {
       printf("Ошибка тарирования. Проверь датчик и повтори CALW.\r\n");
       app_calw_cancel();
       return;
     }
+
+    sensor->tare_raw = tare_vals[i];
+    sensor->tared = 1U;
 
     printf("  тара %u/%u: tare_raw=%ld\r\n",
            (unsigned)(i + 1U),
@@ -1291,11 +1299,41 @@ static void app_calw_handle_select(char *line)
     HAL_Delay(CALW_TARE_DELAY_MS);
   }
 
+  /* Медиана трёх тар: выброс не должен утащить ноль. */
+  if (tare_vals[0] > tare_vals[1])
+  {
+    tmp = tare_vals[0];
+    tare_vals[0] = tare_vals[1];
+    tare_vals[1] = tmp;
+  }
+  if (tare_vals[1] > tare_vals[2])
+  {
+    tmp = tare_vals[1];
+    tare_vals[1] = tare_vals[2];
+    tare_vals[2] = tmp;
+  }
+  if (tare_vals[0] > tare_vals[1])
+  {
+    tmp = tare_vals[0];
+    tare_vals[0] = tare_vals[1];
+    tare_vals[1] = tmp;
+  }
+
+  sensor->tare_raw = tare_vals[1];
+  sensor->tared = 1U;
+  printf("  медиана тары: tare_raw=%ld\r\n", (long)sensor->tare_raw);
+
+  if ((tare_vals[2] - tare_vals[0]) > 5000)
+  {
+    printf("  ВНИМАНИЕ: тары разъехались на %ld counts. Проверь крепление/нагрузку.\r\n",
+           (long)(tare_vals[2] - tare_vals[0]));
+  }
+
   app_line_len = 0U;
   app_line_ready = 0U;
 
   app_calw_state = APP_CALW_WEIGHT;
-  printf("Шаг 3/3. Поставь известный вес (1..2000 г) на датчик.\r\n");
+  printf("Шаг 3/3. Поставь известный вес (для 2 кг датчика лучше 500-1000 г).\r\n");
   app_calw_prompt_weight();
 }
 
@@ -1303,8 +1341,11 @@ static void app_calw_handle_weight(char *line)
 {
   int grams;
   int32_t coef;
-  int32_t raw = 0;
+  int32_t raw_avg = 0;
+  int32_t verify_raw = 0;
+  int32_t delta;
   float measured = 0.0f;
+  float diff;
 
   if (*line == '\0')
   {
@@ -1327,25 +1368,61 @@ static void app_calw_handle_weight(char *line)
     return;
   }
 
-  printf("Калибровка по %d г...\r\n", grams);
+  printf("Калибровка по %d г. Жду стабилизации %u с...\r\n",
+         grams, (unsigned)(CALW_SETTLE_MS / 1000U));
+  HAL_Delay(CALW_SETTLE_MS);
 
-  if (!Sensor_Calibrate(app_calw_sensor, (float)grams))
+  if (!Sensor_ReadAverage(app_calw_sensor, CALW_CAL_SAMPLES, &raw_avg))
   {
-    printf("Не удалось: вес не изменил датчик? Проверь вес и отправь снова.\r\n");
+    printf("Датчик не ответил. Проверь и отправь вес снова.\r\n");
     app_calw_prompt_weight();
     return;
   }
 
-  coef = (int32_t)(app_calw_sensor->counts_per_g + 0.5f);
+  delta = raw_avg - app_calw_sensor->tare_raw;
+
+  if (delta < 100)
+  {
+    printf("Вес не обнаружен (delta=%ld). Проверь вес и отправь снова.\r\n",
+           (long)delta);
+    app_calw_prompt_weight();
+    return;
+  }
+
+  coef = (int32_t)(((float)delta / (float)grams) + 0.5f);
+
+  if (coef <= 0)
+  {
+    printf("Коэффициент <= 0. Проверь направление нагрузки.\r\n");
+    app_calw_prompt_weight();
+    return;
+  }
+
+  app_calw_sensor->counts_per_g = (float)delta / (float)grams;
+  app_calw_sensor->calibrated = 1U;
   app_calw_coef = coef;
 
-  printf("COEF = %ld counts/g\r\n", (long)coef);
+  printf("raw_avg=%ld, delta=%ld, COEF=%ld counts/g\r\n",
+         (long)raw_avg, (long)delta, (long)coef);
 
-  if (Sensor_ReadGrams(app_calw_sensor, &raw, &measured))
+  if (Sensor_ReadAverage(app_calw_sensor, CALW_CAL_SAMPLES, &verify_raw))
   {
-    printf("Проверка под весом: raw=%ld, F=", (long)raw);
+    measured = (float)(verify_raw - app_calw_sensor->tare_raw) /
+               app_calw_sensor->counts_per_g;
+
+    printf("Проверка под весом: raw_avg=%ld, F=", (long)verify_raw);
     app_calw_print_grams(measured);
     printf("\r\n");
+
+    diff = measured - (float)grams;
+    if (diff < 0.0f)
+    {
+      diff = -diff;
+    }
+    if (diff > ((float)grams * 0.03f))
+    {
+      printf("  Отклонение больше 3%%: проверь стабильность и вес.\r\n");
+    }
   }
 
   app_calw_state = APP_CALW_REMOVE;
@@ -1370,14 +1447,26 @@ static void app_calw_handle_remove(char *line)
 
   printf("Проверка после снятия веса...\r\n");
 
-  if (Sensor_ReadGrams(app_calw_sensor, &raw, &grams))
+  if (Sensor_ReadAverage(app_calw_sensor, CALW_CAL_SAMPLES, &raw))
   {
-    int32_t g10 = (int32_t)(grams * 10.0f +
-                            ((grams >= 0.0f) ? 0.5f : -0.5f));
+    int32_t g10;
+
+    if (app_calw_sensor->counts_per_g != 0.0f)
+    {
+      grams = (float)(raw - app_calw_sensor->tare_raw) /
+              app_calw_sensor->counts_per_g;
+    }
+    else
+    {
+      grams = 0.0f;
+    }
+
+    g10 = (int32_t)(grams * 10.0f +
+                    ((grams >= 0.0f) ? 0.5f : -0.5f));
 
     printf("F=");
     app_calw_print_grams(grams);
-    printf(" (raw=%ld)\r\n", (long)raw);
+    printf(" (raw_avg=%ld)\r\n", (long)raw);
 
     if ((g10 > 50) || (g10 < -50))
     {
