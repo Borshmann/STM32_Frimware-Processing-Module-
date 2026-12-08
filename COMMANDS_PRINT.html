@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Plata — команды</title>
+<style>
+  @page { size: A4; margin: 10mm 10mm 12mm 10mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: "Segoe UI", Arial, sans-serif;
+    font-size: 8.3pt;
+    line-height: 1.2;
+    color: #111;
+    margin: 0;
+  }
+  h1 { font-size: 16pt; margin: 0 0 1mm; }
+  h2 {
+    font-size: 10.5pt; margin: 2.5mm 0 0.8mm;
+    padding-bottom: 0.5mm; border-bottom: 0.6pt solid #444;
+  }
+  h3 { font-size: 9pt; margin: 1.5mm 0 0.6mm; }
+  .meta { font-size: 8pt; color: #555; margin-bottom: 2mm; }
+  table { width: 100%; border-collapse: collapse; margin: 1mm 0 2mm; }
+  th, td {
+    border: 0.4pt solid #777;
+    padding: 0.6mm 1.1mm;
+    vertical-align: top;
+  }
+  th { background: #e9e9e9; text-align: left; font-weight: 600; }
+  td.cmd { font-family: Consolas, "Courier New", monospace; white-space: nowrap; }
+  code, pre { font-family: Consolas, "Courier New", monospace; }
+  code { font-size: 8.4pt; }
+  pre {
+    font-size: 7.9pt; line-height: 1.2;
+    background: #f4f4f4; border: 0.4pt solid #ccc;
+    padding: 1.2mm 1.8mm; margin: 0.6mm 0 1.2mm;
+    white-space: pre-wrap;
+  }
+  .note {
+    border-left: 2pt solid #999; padding: 1mm 2mm;
+    background: #f7f7f7; margin: 1mm 0 2mm;
+  }
+  .cols { display: flex; gap: 4mm; }
+  .cols > div { flex: 1; min-width: 0; }
+  .page-break { page-break-before: always; }
+  table, .note, pre { page-break-inside: avoid; }
+  .small { font-size: 8pt; color: #444; }
+</style>
+</head>
+<body>
+
+<h1>Plata — шпаргалка</h1>
+<div class="meta">STM32F103C8T6 · MKS SERVO42D · NAU7802 · 08.12.2026</div>
+
+<h2>1. Связь</h2>
+<table>
+  <tr><th style="width:34%">Канал</th><th>Параметры</th></tr>
+  <tr><td>CLI / внешний RS485 (USART1)</td><td><b>115200, 8N1</b>, команды заканчиваются <code>\r\n</code></td></tr>
+  <tr><td>MKS SERVO42D (USART2)</td><td><b>38400, 8N1</b>, адрес 1</td></tr>
+  <tr><td>ST-Link</td><td>SWD, бодрейт не нужен</td></tr>
+</table>
+
+<h2>2. Калибровка</h2>
+<div class="note">Калибровка задаёт ноль (<code>tare_raw</code>) и коэффициент <code>counts/g</code>, чтобы датчик показывал граммы.</div>
+
+<h3>CALW — мастер (рекомендуется)</h3>
+<table>
+  <tr><th style="width:8%">Шаг</th><th style="width:22%">Действие</th><th>Что делает мастер</th></tr>
+  <tr><td>1</td><td>Датчик</td><td><code>1</code> или <code>2</code>; мастер печатает найденные датчики</td></tr>
+  <tr><td>2</td><td>Прогрев 15 с</td><td>Ничего не ставить, не трогать</td></tr>
+  <tr><td>3</td><td>3 тары</td><td>По 128 отсчётов, берётся медиана</td></tr>
+  <tr><td>4</td><td>Известный вес</td><td>Лучше 500–1000 г; ввести граммы</td></tr>
+  <tr><td>5</td><td>COEF</td><td>2 с стабилизации, среднее 128, проверка под весом</td></tr>
+  <tr><td>6</td><td>Убрать вес</td><td>Нажать Enter; проверка нуля</td></tr>
+</table>
+<div class="small">Запуск: <code>CALW</code>. Отмена: <code>0</code> или <code>q</code>.</div>
+
+<h3>COEF</h3>
+<div class="note"><code>COEF</code> — сколько сырых отсчётов АЦП на 1 грамм. <code>граммы = (raw - tare_raw) / COEF</code>.</div>
+<pre>Пример 1 кг:
+tare_raw = -60920
+raw_avg  = 1053107
+COEF = (1053107 - (-60920)) / 1000 = 1114 counts/g</pre>
+<table>
+  <tr><th style="width:34%">Команда</th><th>Действие</th></tr>
+  <tr><td class="cmd">T1</td><td>Тара датчика 1 без нагрузки</td></tr>
+  <tr><td class="cmd">CAL1 500</td><td>Калибровка датчика 1 по 500 г</td></tr>
+  <tr><td class="cmd">CAL2 500</td><td>Калибровка датчика 2 по 500 г</td></tr>
+  <tr><td class="cmd">COEF 1 1114</td><td>Задать коэффициент датчику 1</td></tr>
+  <tr><td class="cmd">COEF 2 1114</td><td>Задать коэффициент датчику 2</td></tr>
+  <tr><td class="cmd">COEF</td><td>Мастер: список датчиков → 1/2 → коэффициент</td></tr>
+</table>
+<div class="small"><code>AUTO</code> после калибровки снова ставит <code>1116 counts/g</code>. Нужен свой коэффициент — сначала <code>AUTO</code>, потом <code>CALW</code>/<code>COEF</code>.</div>
+
+<h2>3. HOLD — режим удержания целевого веса</h2>
+<div class="note"><b>HOLD не запустится без калибровки датчика.</b> Нужен <code>calibrated</code> и заданный <code>counts/g</code>. Сначала <code>CALW</code> (точно) или <code>COEF 1 1116</code> (для проверки механики; вес будет приблизительным).</div>
+<table>
+  <tr><th style="width:30%">Команда</th><th>Действие</th></tr>
+  <tr><td class="cmd">HOLD 200</td><td>Цель 200 г + старт HOLD</td></tr>
+  <tr><td class="cmd">TARGET 250</td><td>Сменить цель на лету, без перезапуска</td></tr>
+  <tr><td class="cmd">CTRL</td><td>Проверить <code>hold=ON tgt=250 err=...</code></td></tr>
+  <tr><td class="cmd">HOLD 0</td><td>Остановить HOLD</td></tr>
+  <tr><td class="cmd">HOLD</td><td>Только статус, не запуск</td></tr>
+</table>
+<div class="small">После <code>AUTO</code> (DEMO) команда <code>HOLD 200</code> переключает на HOLD. При HOLD идёт <code>W:</code> 30 Гц, 2 знака. Пока в CLI есть недописанная строка, <code>W:</code> молчит.</div>
+
+<h2>4. STOP и HOME</h2>
+<div class="note"><code>STOP</code> — аварийный останов и снятие DEMO/HOLD/MOVE. <code>HOME</code> — поиск нуля MKS по датчику Холла.</div>
+<table>
+  <tr><th style="width:30%">Команда</th><th>Действие</th></tr>
+  <tr><td class="cmd">STOP</td><td>Стоп мотора; снять DEMO/HOLD/MOVE</td></tr>
+  <tr><td class="cmd">HOME</td><td>Homing MKS; ждёт до 30 с, стоп при таймауте/±275000</td></tr>
+</table>
+<div class="small">После <code>STOP</code> → <code>HOME</code>, если нужен ноль MKS. После <code>HOME</code> для MOVE/HOLD снова нужны пределы: <code>AUTO</code> (сбросит COEF на 1116) или вручную <code>LIMIT HOME 258623</code>, <code>LIMIT FAR 0</code>, <code>MARGIN 15000 55000</code>.</div>
+<div class="small"><code>MOVE 0</code> — это логический home 258623, а не ноль MKS. Если HOME крутит бесконечно — проверить магнит/Hall, зацепление каретки с винтом и направление homing в MKS.</div>
+
+<h2>5. Все команды</h2>
+
+<h3>Система</h3>
+<table>
+  <tr><th style="width:34%">Команда</th><th>Действие</th></tr>
+  <tr><td class="cmd">HELP / ?</td><td>Справка</td></tr>
+  <tr><td class="cmd">STATUS</td><td>STM, I2C, датчики, MKS</td></tr>
+  <tr><td class="cmd">AUTO / SETUP / AUTODEMO</td><td>init + tare + homing + пределы + DEMO 1</td></tr>
+  <tr><td class="cmd">CLOCK / VERSION</td><td>Частоты / версия MKS</td></tr>
+</table>
+
+<h3>Датчики</h3>
+<table>
+  <tr><th style="width:34%">Команда</th><th>Действие</th></tr>
+  <tr><td class="cmd">INIT / SCAN / I2C</td><td>Инициализация / скан I2C</td></tr>
+  <tr><td class="cmd">RATE &lt;10/20/40/80/320&gt;</td><td>Частота NAU7802</td></tr>
+  <tr><td class="cmd">R / R1 / R2</td><td>Чтение обоих / датчика 1 / 2</td></tr>
+  <tr><td class="cmd">B [n] / B1 [n] / B2 [n]</td><td>Пакет отсчётов</td></tr>
+  <tr><td class="cmd">STREAM 1/2 [ms], STREAM 0</td><td>Поток граммов, медиана 3</td></tr>
+  <tr><td class="cmd">FAST 1/2, FAST 0</td><td>Поток 320 SPS</td></tr>
+  <tr><td class="cmd">T / T1 / T2</td><td>Тара</td></tr>
+  <tr><td class="cmd">CAL1 &lt;г&gt; / CAL2 &lt;г&gt;</td><td>Калибровка</td></tr>
+  <tr><td class="cmd">CALW / COEF</td><td>Мастера калибровки / коэффициента</td></tr>
+</table>
+
+<h3>Мотор</h3>
+<table>
+  <tr><th style="width:34%">Команда</th><th>Действие</th></tr>
+  <tr><td class="cmd">PING / POS</td><td>Связь / позиция</td></tr>
+  <tr><td class="cmd">HOME</td><td>Homing по Hall, до 30 с</td></tr>
+  <tr><td class="cmd">EN 1 / EN 0</td><td>Включить / выключить</td></tr>
+  <tr><td class="cmd">MODE / UNLOCK / RECOVER</td><td>SR_vFOC / разблокировка / восстановление</td></tr>
+  <tr><td class="cmd">JOG &lt;rpm&gt; [ms]</td><td>Ручное вращение, ±30 RPM</td></tr>
+  <tr><td class="cmd">MOVE &lt;0..100&gt;</td><td>Позиция: 0=home 258623, 100=far limit</td></tr>
+  <tr><td class="cmd">STOP</td><td>Стоп + снять режимы</td></tr>
+</table>
+
+<h3>Демо, HOLD, пределы</h3>
+<table>
+  <tr><th style="width:34%">Команда</th><th>Действие</th></tr>
+  <tr><td class="cmd">LIMIT HOME/FAR [n]</td><td>Задать предел</td></tr>
+  <tr><td class="cmd">MARGIN &lt;home&gt; &lt;far&gt;</td><td>Запасы, counts</td></tr>
+  <tr><td class="cmd">DIR 1/-1</td><td>Знак мотора (демо)</td></tr>
+  <tr><td class="cmd">GAIN, MAXRPM, RETURN</td><td>Скорости демо</td></tr>
+  <tr><td class="cmd">DEADBAND, RELEASE</td><td>Пороги</td></tr>
+  <tr><td class="cmd">DEMO 1/0</td><td>Демо вкл/выкл</td></tr>
+  <tr><td class="cmd">HOLD &lt;г&gt;, HOLD 0, HOLD</td><td>HOLD вкл/выкл/статус</td></tr>
+  <tr><td class="cmd">TARGET &lt;г&gt;</td><td>Цель HOLD на лету</td></tr>
+  <tr><td class="cmd">CTRL</td><td>Состояние</td></tr>
+</table>
+<div class="small">Удалено: <code>MAXFORCE</code>, <code>OVERLOAD</code>, <code>HOLDDIR</code>, <code>HOLDKP</code>, <code>HOLDMAX</code>, <code>HOLDDB</code>.</div>
+
+<h2>6. Быстро</h2>
+<pre>AUTO
+CALW
+HOLD 200
+TARGET 250
+CTRL
+HOLD 0
+STOP
+HOME</pre>
+<div class="small">Если нужен свой <code>COEF</code> после <code>HOME</code> — не запускай <code>AUTO</code>, задай пределы через <code>LIMIT</code>/<code>MARGIN</code>.</div>
+
+</body>
+</html>
