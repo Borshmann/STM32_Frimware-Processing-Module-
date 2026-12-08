@@ -192,7 +192,7 @@ W:200.05
   -w "C:\Users\lvov\Documents\STM32_PROJECTS\Plata\Debug\Plata.elf" -v -rst
 ```
 
-Последняя сборка: `text=50392`, `data=468`, `bss=2532`, 0 ошибок, 0 предупреждений (Debug `-Os`).
+Последняя сборка: `text=50632`, `data=468`, `bss=2532`, 0 ошибок, 0 предупреждений (Debug `-Os`).
 
 ## Как смотреть вывод
 

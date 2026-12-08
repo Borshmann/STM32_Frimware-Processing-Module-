@@ -35,6 +35,7 @@
 #define AUTO_RELEASE_G        15
 #define AUTO_COUNTS_PER_G     1116.0f
 #define AUTO_HOMING_TIMEOUT_MS 30000U
+#define AUTO_HOMING_MAX_ABS    275000L
 
 /* UART внешнего CLI (USART1/RS485). Используется для printf. */
 static UART_HandleTypeDef *app_cli_uart = NULL;
@@ -852,6 +853,16 @@ static uint8_t app_wait_homing(int32_t *position)
       continue;
     }
 
+    /* Аварийный предел: homing ушёл дальше рабочего хода —
+     * останавливаем сразу, не ждём 30 с. */
+    if ((current > AUTO_HOMING_MAX_ABS) ||
+        (current < -AUTO_HOMING_MAX_ABS))
+    {
+      *position = current;
+      (void)Motor_Stop(&motor1);
+      return 0U;
+    }
+
     /* Считаем, что homing завершён, когда позиция около нуля
      * (в пределах ±2000 counts). */
     if (current > -2000 && current < 2000)
@@ -886,6 +897,7 @@ static uint8_t app_wait_homing(int32_t *position)
   /* Таймаут: отдаём последнюю позицию, чтобы вызывающий увидел,
    * где остановился драйвер. */
   *position = current;
+  (void)Motor_Stop(&motor1);
   return 0U;
 }
 
@@ -952,7 +964,8 @@ static void app_auto_demo(void)
   home_status = Motor_GoHome(&motor1);
   if (home_status == 0U)
   {
-    printf("AUTO: homing command failed\r\n");
+    (void)Motor_Stop(&motor1);
+    printf("AUTO: homing command failed, motor stopped\r\n");
     return;
   }
 
@@ -2003,13 +2016,23 @@ static void app_execute(char *line)
   else if (strcmp(cmd, "home") == 0)
   {
     uint8_t status;
+    int32_t position = 0;
 
     Control_Stop(&control1);
     status = Motor_GoHome(&motor1);
 
     if (status == 1U)
     {
-      printf("MKS: homing started\r\n");
+      printf("MKS: homing started, waiting up to 30 s...\r\n");
+
+      if (app_wait_homing(&position))
+      {
+        printf("MKS: homing done, pos=%ld\r\n", (long)position);
+      }
+      else
+      {
+        printf("MKS: homing timeout, motor stopped\r\n");
+      }
     }
     else if (status == 2U)
     {
@@ -2017,7 +2040,8 @@ static void app_execute(char *line)
     }
     else
     {
-      printf("MKS: homing failed or no response\r\n");
+      (void)Motor_Stop(&motor1);
+      printf("MKS: homing failed or no response, motor stopped\r\n");
     }
   }
   /* LIMIT HOME|FAR [n] — задать предел текущей позицией или числом. */
