@@ -2326,10 +2326,12 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
   /* Копируем байт, принятый прерыванием. */
   c = app_rx_byte;
 
-  /* Enter: если строка непустая — помечаем её готовой. */
+  /* Enter: если строка непустая — помечаем её готовой.
+   * В мастере CALW пустой Enter тоже нужен: шаг «убери вес». */
   if (c == '\r' || c == '\n')
   {
-    if (!app_line_ready && app_line_len > 0U)
+    if (!app_line_ready &&
+        ((app_line_len > 0U) || (app_calw_state != APP_CALW_IDLE)))
     {
       app_line_ready = 1U;
     }
