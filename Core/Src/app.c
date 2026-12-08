@@ -1264,8 +1264,9 @@ static void app_calw_handle_select(char *line)
            (unsigned)((elapsed + CALW_WARMUP_STEP_MS) / 1000U),
            (unsigned)(CALW_WARMUP_MS / 1000U));
 
-    if (Sensor_ReadGrams(sensor, &raw, &grams))
+    if (Sensor_ReadAverage(sensor, 32U, &raw))
     {
+      grams = Sensor_ConvertToGrams(sensor, raw);
       printf(", raw=%ld, F=", (long)raw);
       app_calw_print_grams(grams);
     }
