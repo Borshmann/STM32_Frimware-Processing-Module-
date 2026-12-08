@@ -756,6 +756,13 @@ static void app_hold_report(void)
     return;
   }
 
+  /* Пока пользователь вводит команду, не печатаем W: иначе поток
+   * веса рвёт строку в терминале и мешает набрать STOP. */
+  if ((app_line_len > 0U) || (app_line_ready != 0U))
+  {
+    return;
+  }
+
   if ((HAL_GetTick() - app_hold_report_tick) < APP_HOLD_REPORT_MS)
   {
     return;
