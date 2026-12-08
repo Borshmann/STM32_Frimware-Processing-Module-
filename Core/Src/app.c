@@ -1017,7 +1017,7 @@ static void app_print_help(void)
   printf("  T1                tare sensor 1, no load\r\n");
   printf("  CAL1 <g>          calibrate sensor 1 with known weight\r\n");
   printf("  CALW              calibration wizard: sensor, warm-up, tare, weight\r\n");
-  printf("  COEF <counts/g>   set sensor 1 coefficient manually\r\n");
+  printf("  COEF [1|2] <counts/g>  set coefficient (no args = wizard)\r\n");
   printf("  R1 / B1 [n]       one reading / batch of raw samples\r\n");
   printf("  FAST 1|0          320 SPS stream, grams only\r\n");
   printf("\r\n");
@@ -1095,8 +1095,17 @@ typedef enum
   APP_CALW_REMOVE
 } AppCalwState;
 
+typedef enum
+{
+  APP_COEF_IDLE = 0,
+  APP_COEF_SELECT,
+  APP_COEF_VALUE
+} AppCoefState;
+
 static AppCalwState app_calw_state = APP_CALW_IDLE;
+static AppCoefState app_coef_state = APP_COEF_IDLE;
 static Sensor *app_calw_sensor = NULL;
+static Sensor *app_coef_sensor = NULL;
 static int32_t app_calw_coef = 0;
 
 /* Печатает граммы с одним знаком без printf %f. */
@@ -1435,11 +1444,12 @@ static void app_calw_handle_remove(char *line)
 {
   int32_t raw = 0;
   float grams = 0.0f;
+  int sensor_num = (app_calw_sensor == &sensor2) ? 2 : 1;
 
   if (line[0] == '0' || line[0] == 'q' || line[0] == 'Q')
   {
-    printf("CALW: готово. Калибровка сохранена.\r\n");
-    printf("COEF = %ld counts/g\r\n", (long)app_calw_coef);
+    printf("Калибровка применена: датчик %d (I2C%d), COEF=%ld counts/g.\r\n",
+           sensor_num, sensor_num, (long)app_calw_coef);
     app_calw_state = APP_CALW_IDLE;
     app_calw_sensor = NULL;
     app_quiet_prompt = 0U;
@@ -1479,8 +1489,9 @@ static void app_calw_handle_remove(char *line)
     printf("Датчик не ответил.\r\n");
   }
 
-  printf("CALW: готово. COEF = %ld counts/g.\r\n", (long)app_calw_coef);
-  printf("Коэффициент действует до сброса или перезапуска.\r\n");
+  printf("Калибровка применена: датчик %d (I2C%d), COEF=%ld counts/g.\r\n",
+         sensor_num, sensor_num, (long)app_calw_coef);
+  printf("Действует до сброса или перезапуска.\r\n");
 
   app_calw_state = APP_CALW_IDLE;
   app_calw_sensor = NULL;
@@ -1510,6 +1521,190 @@ static void app_calw_handle_line(char *line)
   }
 }
 
+/* ===== COEF: установка коэффициента ===== */
+
+static void app_coef_print_coef(Sensor *sensor)
+{
+  int32_t c100;
+
+  if (sensor == NULL)
+  {
+    return;
+  }
+
+  c100 = (int32_t)(sensor->counts_per_g * 100.0f + 0.5f);
+  printf("%ld.%02ld counts/g",
+         (long)(c100 / 100),
+         (long)(c100 % 100));
+}
+
+static void app_coef_prompt_select(void)
+{
+  printf("Выбери датчик: 1 или 2 (0 — отмена): ");
+  app_quiet_prompt = 1U;
+}
+
+static void app_coef_prompt_value(void)
+{
+  printf("Введи COEF в counts/g, например 1114 (0 — отмена): ");
+  app_quiet_prompt = 1U;
+}
+
+static void app_coef_cancel(void)
+{
+  printf("COEF: отмена.\r\n");
+  app_coef_state = APP_COEF_IDLE;
+  app_coef_sensor = NULL;
+  app_quiet_prompt = 0U;
+}
+
+static void app_coef_start(void)
+{
+  Control_Stop(&control1);
+  (void)Motor_Stop(&motor1);
+  app_jog_active = 0U;
+  app_stream_stop();
+  app_fast_stop();
+
+  printf("\r\n=== COEF: установка коэффициента ===\r\n");
+  printf("Доступные датчики:\r\n");
+  app_calw_print_sensor(1U, "I2C1", &sensor1);
+  app_calw_print_sensor(2U, "I2C2", &sensor2);
+
+  app_coef_state = APP_COEF_SELECT;
+  app_coef_sensor = NULL;
+  app_coef_prompt_select();
+}
+
+static void app_coef_apply(Sensor *sensor, int sensor_num, float value)
+{
+  if (sensor == NULL || value <= 0.0f)
+  {
+    printf("COEF должен быть больше 0.\r\n");
+    return;
+  }
+
+  if (!sensor->initialized)
+  {
+    printf("Датчик %d не инициализирован. Сначала отправь INIT.\r\n", sensor_num);
+    return;
+  }
+
+  Sensor_SetCoefficient(sensor, value);
+  printf("Калибровка применена: датчик %d (I2C%d), COEF=",
+         sensor_num, sensor_num);
+  app_coef_print_coef(sensor);
+  printf("\r\n");
+  printf("Действует до сброса или перезапуска.\r\n");
+}
+
+static void app_coef_handle_select(char *line)
+{
+  int choice = atoi(line);
+  Sensor *sensor;
+
+  if (*line == '\0')
+  {
+    app_coef_prompt_select();
+    return;
+  }
+
+  if (choice == 0 || line[0] == 'q' || line[0] == 'Q')
+  {
+    app_coef_cancel();
+    return;
+  }
+
+  if (choice == 1)
+  {
+    sensor = &sensor1;
+  }
+  else if (choice == 2)
+  {
+    sensor = &sensor2;
+  }
+  else
+  {
+    printf("Нужно 1 или 2.\r\n");
+    app_coef_prompt_select();
+    return;
+  }
+
+  if (!sensor->initialized)
+  {
+    printf("Датчик %d не инициализирован. Сначала отправь INIT.\r\n", choice);
+    app_coef_prompt_select();
+    return;
+  }
+
+  app_coef_sensor = sensor;
+  printf("Датчик %d выбран. Текущий ", choice);
+  app_coef_print_coef(sensor);
+  printf(".\r\n");
+
+  app_coef_state = APP_COEF_VALUE;
+  app_coef_prompt_value();
+}
+
+static void app_coef_handle_value(char *line)
+{
+  float value;
+
+  if (*line == '\0')
+  {
+    app_coef_prompt_value();
+    return;
+  }
+
+  if (line[0] == '0' && line[1] == '\0')
+  {
+    app_coef_cancel();
+    return;
+  }
+
+  if (line[0] == 'q' || line[0] == 'Q')
+  {
+    app_coef_cancel();
+    return;
+  }
+
+  value = (float)atof(line);
+
+  if (value <= 0.0f)
+  {
+    printf("COEF должен быть больше 0.\r\n");
+    app_coef_prompt_value();
+    return;
+  }
+
+  app_coef_apply(app_coef_sensor,
+                 (app_coef_sensor == &sensor2) ? 2 : 1,
+                 value);
+
+  app_coef_state = APP_COEF_IDLE;
+  app_coef_sensor = NULL;
+  app_quiet_prompt = 0U;
+}
+
+static void app_coef_handle_line(char *line)
+{
+  char *p = line;
+
+  while ((*p == ' ') || (*p == '\t'))
+  {
+    p++;
+  }
+
+  if (app_coef_state == APP_COEF_SELECT)
+  {
+    app_coef_handle_select(p);
+  }
+  else if (app_coef_state == APP_COEF_VALUE)
+  {
+    app_coef_handle_value(p);
+  }
+}
+
 /* Разбирает одну строку CLI и выполняет команду.
  * Команда и аргументы разделяются пробелами/табуляцией. */
 static void app_execute(char *line)
@@ -1522,6 +1717,12 @@ static void app_execute(char *line)
   if (app_calw_state != APP_CALW_IDLE)
   {
     app_calw_handle_line(line);
+    return;
+  }
+
+  if (app_coef_state != APP_COEF_IDLE)
+  {
+    app_coef_handle_line(line);
     return;
   }
 
@@ -1743,16 +1944,40 @@ static void app_execute(char *line)
   /* COEF <counts/g> — задать коэффициент датчика 1 вручную. */
   else if (strcmp(cmd, "coef") == 0)
   {
-    float value = (arg1 != NULL) ? (float)atof(arg1) : 0.0f;
-
-    if (value <= 0.0f)
+    if (arg1 == NULL)
     {
-      printf("Usage: COEF <counts_per_g>\r\n");
+      app_coef_start();
+    }
+    else if (arg2 == NULL)
+    {
+      float value = (float)atof(arg1);
+
+      if (value <= 0.0f)
+      {
+        printf("Usage: COEF [1|2] <counts/g>  (без аргументов — мастер)\r\n");
+      }
+      else
+      {
+        app_coef_apply(&sensor1, 1, value);
+      }
     }
     else
     {
-      Sensor_SetCoefficient(&sensor1, value);
-      printf("I2C1: counts/g=%.1f\r\n", (double)sensor1.counts_per_g);
+      int sensor_num = atoi(arg1);
+      float value = (float)atof(arg2);
+
+      if ((sensor_num != 1 && sensor_num != 2) || (value <= 0.0f))
+      {
+        printf("Usage: COEF [1|2] <counts/g>  (без аргументов — мастер)\r\n");
+      }
+      else if (sensor_num == 1)
+      {
+        app_coef_apply(&sensor1, 1, value);
+      }
+      else
+      {
+        app_coef_apply(&sensor2, 2, value);
+      }
     }
   }
   /* PING — проверить MKS и напечатать enabled/status/speed. */
@@ -2332,7 +2557,9 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
   if (c == '\r' || c == '\n')
   {
     if (!app_line_ready &&
-        ((app_line_len > 0U) || (app_calw_state != APP_CALW_IDLE)))
+        ((app_line_len > 0U) ||
+         (app_calw_state != APP_CALW_IDLE) ||
+         (app_coef_state != APP_COEF_IDLE)))
     {
       app_line_ready = 1U;
     }
