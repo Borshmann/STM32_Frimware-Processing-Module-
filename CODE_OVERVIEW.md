@@ -116,7 +116,7 @@ arg2 = strtok(NULL, " \t");   // третий
 - `HELP`, `STATUS`, `SCAN`;
 - `AUTO`, `INIT`, `RATE`;
 - `R`, `R1`, `R2`, `B1`, `B2`, `STREAM`, `FAST`;
-- `T1`, `T2`, `CAL1`, `CAL2`, `COEF`;
+- `T1`, `T2`, `CAL1`, `CAL2`, `CALW`, `COEF`;
 - `PING`, `POS`, `HOME`, `LIMIT`, `MARGIN`;
 - `DIR`, `GAIN`, `MAXRPM`, `RETURN`, `DEADBAND`, `RELEASE`;
 - `DEMO`, `CTRL`;
@@ -184,6 +184,13 @@ counts_per_g = (raw_под_нагрузкой - tare_raw) / known_grams
 - `T1` — тара;
 - `CAL1 200` — калибровка по 200 г;
 - `COEF 1116` — задать коэффициент вручную.
+
+### Мастер `CALW`
+
+`CALW` — пошаговая калибровка: печатает найденные датчики, просит
+номер 1/2, греет 15 с, делает 3 пакетных тары, просит поставить
+известный вес и ввести его, считает `COEF`, затем просит убрать вес
+и проверяет ноль. Состояния: `SELECT -> WEIGHT -> REMOVE`.
 
 ---
 

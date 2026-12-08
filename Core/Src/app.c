@@ -1009,6 +1009,7 @@ static void app_print_help(void)
   printf("\r\n");
   printf("  T1                tare sensor 1, no load\r\n");
   printf("  CAL1 <g>          calibrate sensor 1 with known weight\r\n");
+  printf("  CALW              calibration wizard: sensor, warm-up, tare, weight\r\n");
   printf("  COEF <counts/g>   set sensor 1 coefficient manually\r\n");
   printf("  R1 / B1 [n]       one reading / batch of raw samples\r\n");
   printf("  FAST 1|0          320 SPS stream, grams only\r\n");
@@ -1069,6 +1070,349 @@ static void app_print_startup(void)
   printf("========================================\r\n");
 }
 
+/* ===== Мастер калибровки CALW ===== */
+
+#define CALW_WARMUP_MS        15000U
+#define CALW_WARMUP_STEP_MS   5000U
+#define CALW_TARE_COUNT       3U
+#define CALW_TARE_DELAY_MS    500U
+
+typedef enum
+{
+  APP_CALW_IDLE = 0,
+  APP_CALW_SELECT,
+  APP_CALW_WEIGHT,
+  APP_CALW_REMOVE
+} AppCalwState;
+
+static AppCalwState app_calw_state = APP_CALW_IDLE;
+static Sensor *app_calw_sensor = NULL;
+static int32_t app_calw_coef = 0;
+
+/* Печатает граммы с одним знаком без printf %f. */
+static void app_calw_print_grams(float grams)
+{
+  int32_t g10 = (int32_t)(grams * 10.0f +
+                          ((grams >= 0.0f) ? 0.5f : -0.5f));
+
+  if (g10 < 0)
+  {
+    printf("-%ld.%01ld g",
+           (long)((-g10) / 10),
+           (long)((-g10) % 10));
+  }
+  else
+  {
+    printf("%ld.%01ld g",
+           (long)(g10 / 10),
+           (long)(g10 % 10));
+  }
+}
+
+static void app_calw_print_sensor(uint8_t index, const char *bus, Sensor *sensor)
+{
+  int32_t raw = 0;
+  float grams = 0.0f;
+
+  printf("  %u) %s: ", (unsigned)index, bus);
+
+  if (sensor->initialized)
+  {
+    printf("NAU7802 OK, rev=0x%02X, %s",
+           (unsigned)sensor->revision,
+           sensor->calibrated ? "calibrated" : "not calibrated");
+
+    if (Sensor_ReadGrams(sensor, &raw, &grams))
+    {
+      printf(", raw=%ld", (long)raw);
+      if (sensor->calibrated)
+      {
+        printf(", F=");
+        app_calw_print_grams(grams);
+      }
+    }
+    else
+    {
+      printf(", read failed");
+    }
+  }
+  else if (sensor->present)
+  {
+    printf("NAU7802 found, not initialized (INIT)");
+  }
+  else
+  {
+    printf("NAU7802 NOT FOUND");
+  }
+
+  printf("\r\n");
+}
+
+static void app_calw_prompt_select(void)
+{
+  printf("Выбери датчик: 1 или 2 (0 — отмена): ");
+  app_quiet_prompt = 1U;
+}
+
+static void app_calw_prompt_weight(void)
+{
+  printf("Введи вес в граммах, например 200 (0 — отмена): ");
+  app_quiet_prompt = 1U;
+}
+
+static void app_calw_prompt_remove(void)
+{
+  printf("Убери вес с датчика и нажми Enter (0 — выйти): ");
+  app_quiet_prompt = 1U;
+}
+
+static void app_calw_cancel(void)
+{
+  printf("CALW: отмена.\r\n");
+  app_calw_state = APP_CALW_IDLE;
+  app_calw_sensor = NULL;
+  app_quiet_prompt = 0U;
+}
+
+static void app_calw_start(void)
+{
+  Control_Stop(&control1);
+  (void)Motor_Stop(&motor1);
+  app_jog_active = 0U;
+  app_stream_stop();
+  app_fast_stop();
+
+  printf("\r\n=== CALW: калибровка датчика ===\r\n");
+  printf("Доступные датчики:\r\n");
+  app_calw_print_sensor(1U, "I2C1", &sensor1);
+  app_calw_print_sensor(2U, "I2C2", &sensor2);
+
+  app_calw_state = APP_CALW_SELECT;
+  app_calw_sensor = NULL;
+  app_calw_coef = 0;
+  app_calw_prompt_select();
+}
+
+static void app_calw_handle_select(char *line)
+{
+  int choice = atoi(line);
+  Sensor *sensor;
+  uint32_t elapsed;
+  uint8_t i;
+
+  if (*line == '\0')
+  {
+    app_calw_prompt_select();
+    return;
+  }
+
+  if (choice == 0 || line[0] == 'q' || line[0] == 'Q')
+  {
+    app_calw_cancel();
+    return;
+  }
+
+  if (choice == 1)
+  {
+    sensor = &sensor1;
+  }
+  else if (choice == 2)
+  {
+    sensor = &sensor2;
+  }
+  else
+  {
+    printf("Нужно 1 или 2.\r\n");
+    app_calw_prompt_select();
+    return;
+  }
+
+  if (!sensor->initialized)
+  {
+    printf("Датчик %d не инициализирован. Сначала отправь INIT.\r\n", choice);
+    app_calw_prompt_select();
+    return;
+  }
+
+  app_calw_sensor = sensor;
+  printf("Датчик %d выбран (%s).\r\n", choice, (choice == 1) ? "I2C1" : "I2C2");
+
+  printf("Шаг 1/3. Прогрев %u с. Не ставь вес и не трогай датчик.\r\n",
+         (unsigned)(CALW_WARMUP_MS / 1000U));
+
+  for (elapsed = 0U; elapsed < CALW_WARMUP_MS;
+       elapsed += CALW_WARMUP_STEP_MS)
+  {
+    int32_t raw = 0;
+    float grams = 0.0f;
+
+    HAL_Delay(CALW_WARMUP_STEP_MS);
+
+    printf("  прогрев %u/%u с",
+           (unsigned)((elapsed + CALW_WARMUP_STEP_MS) / 1000U),
+           (unsigned)(CALW_WARMUP_MS / 1000U));
+
+    if (Sensor_ReadGrams(sensor, &raw, &grams))
+    {
+      printf(", raw=%ld, F=", (long)raw);
+      app_calw_print_grams(grams);
+    }
+    else
+    {
+      printf(", read failed");
+    }
+    printf("\r\n");
+  }
+
+  printf("Шаг 2/3. Тарирование без нагрузки: %u раза.\r\n",
+         (unsigned)CALW_TARE_COUNT);
+
+  for (i = 0U; i < CALW_TARE_COUNT; i++)
+  {
+    if (!Sensor_Tare(sensor))
+    {
+      printf("Ошибка тарирования. Проверь датчик и повтори CALW.\r\n");
+      app_calw_cancel();
+      return;
+    }
+
+    printf("  тара %u/%u: tare_raw=%ld\r\n",
+           (unsigned)(i + 1U),
+           (unsigned)CALW_TARE_COUNT,
+           (long)sensor->tare_raw);
+
+    HAL_Delay(CALW_TARE_DELAY_MS);
+  }
+
+  app_line_len = 0U;
+  app_line_ready = 0U;
+
+  app_calw_state = APP_CALW_WEIGHT;
+  printf("Шаг 3/3. Поставь известный вес (1..2000 г) на датчик.\r\n");
+  app_calw_prompt_weight();
+}
+
+static void app_calw_handle_weight(char *line)
+{
+  int grams;
+  int32_t coef;
+  int32_t raw = 0;
+  float measured = 0.0f;
+
+  if (*line == '\0')
+  {
+    app_calw_prompt_weight();
+    return;
+  }
+
+  grams = atoi(line);
+
+  if (grams == 0 || line[0] == 'q' || line[0] == 'Q')
+  {
+    app_calw_cancel();
+    return;
+  }
+
+  if (grams < 1 || grams > 2000)
+  {
+    printf("Вес должен быть 1..2000 г.\r\n");
+    app_calw_prompt_weight();
+    return;
+  }
+
+  printf("Калибровка по %d г...\r\n", grams);
+
+  if (!Sensor_Calibrate(app_calw_sensor, (float)grams))
+  {
+    printf("Не удалось: вес не изменил датчик? Проверь вес и отправь снова.\r\n");
+    app_calw_prompt_weight();
+    return;
+  }
+
+  coef = (int32_t)(app_calw_sensor->counts_per_g + 0.5f);
+  app_calw_coef = coef;
+
+  printf("COEF = %ld counts/g\r\n", (long)coef);
+
+  if (Sensor_ReadGrams(app_calw_sensor, &raw, &measured))
+  {
+    printf("Проверка под весом: raw=%ld, F=", (long)raw);
+    app_calw_print_grams(measured);
+    printf("\r\n");
+  }
+
+  app_calw_state = APP_CALW_REMOVE;
+  printf("Теперь убери вес с датчика.\r\n");
+  app_calw_prompt_remove();
+}
+
+static void app_calw_handle_remove(char *line)
+{
+  int32_t raw = 0;
+  float grams = 0.0f;
+
+  if (line[0] == '0' || line[0] == 'q' || line[0] == 'Q')
+  {
+    printf("CALW: готово. Калибровка сохранена.\r\n");
+    printf("COEF = %ld counts/g\r\n", (long)app_calw_coef);
+    app_calw_state = APP_CALW_IDLE;
+    app_calw_sensor = NULL;
+    app_quiet_prompt = 0U;
+    return;
+  }
+
+  printf("Проверка после снятия веса...\r\n");
+
+  if (Sensor_ReadGrams(app_calw_sensor, &raw, &grams))
+  {
+    int32_t g10 = (int32_t)(grams * 10.0f +
+                            ((grams >= 0.0f) ? 0.5f : -0.5f));
+
+    printf("F=");
+    app_calw_print_grams(grams);
+    printf(" (raw=%ld)\r\n", (long)raw);
+
+    if ((g10 > 50) || (g10 < -50))
+    {
+      printf("Дрейф больше 5 г. Можно сделать T1 для новой тары.\r\n");
+    }
+  }
+  else
+  {
+    printf("Датчик не ответил.\r\n");
+  }
+
+  printf("CALW: готово. COEF = %ld counts/g.\r\n", (long)app_calw_coef);
+  printf("Коэффициент действует до сброса или перезапуска.\r\n");
+
+  app_calw_state = APP_CALW_IDLE;
+  app_calw_sensor = NULL;
+  app_quiet_prompt = 0U;
+}
+
+static void app_calw_handle_line(char *line)
+{
+  char *p = line;
+
+  while ((*p == ' ') || (*p == '\t'))
+  {
+    p++;
+  }
+
+  if (app_calw_state == APP_CALW_SELECT)
+  {
+    app_calw_handle_select(p);
+  }
+  else if (app_calw_state == APP_CALW_WEIGHT)
+  {
+    app_calw_handle_weight(p);
+  }
+  else if (app_calw_state == APP_CALW_REMOVE)
+  {
+    app_calw_handle_remove(p);
+  }
+}
+
 /* Разбирает одну строку CLI и выполняет команду.
  * Команда и аргументы разделяются пробелами/табуляцией. */
 static void app_execute(char *line)
@@ -1077,6 +1421,12 @@ static void app_execute(char *line)
   char *arg1;
   char *arg2;
   char *p;
+
+  if (app_calw_state != APP_CALW_IDLE)
+  {
+    app_calw_handle_line(line);
+    return;
+  }
 
   /* Разбираем строку: команда — первое слово, arg1/arg2 — следующие.
    * strtok модифицирует строку, вставляя \0 на месте разделителей. */
@@ -1278,6 +1628,10 @@ static void app_execute(char *line)
     app_tare_sensor("I2C2", &sensor2);
   }
   /* CAL1 <г> / CAL <г> — калибровка датчика 1 по известному весу. */
+  else if (strcmp(cmd, "calw") == 0 || strcmp(cmd, "calwiz") == 0)
+  {
+    app_calw_start();
+  }
   else if (strcmp(cmd, "cal1") == 0 || strcmp(cmd, "cal") == 0)
   {
     int known = (arg1 != NULL) ? atoi(arg1) : 0;
